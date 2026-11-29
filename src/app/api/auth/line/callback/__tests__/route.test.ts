@@ -110,10 +110,20 @@ describe('LINE では新しいアカウントを作らない（2026-11-29 案A�
   ['stale terms edition','terms-0000000000000000000000000000000000000000000000000000000000000000'],
  ])('%s: unknown LINE identity is sent to login with line_not_linked and nothing is created',async(_label,value)=>{
   withConsent(value);unknownIdentity();
-  expect((await run()).headers.get('location')).toBe('https://example.invalid/auth/login?error=line_not_linked');
+  expect((await run()).headers.get('location')).toBe('https://example.invalid/auth/login?error=line_not_linked&redirect=%2Fmypage');
   expect(admin.auth.admin.createUser).not.toHaveBeenCalled();
   expect(admin.rpc.mock.calls.some((call:any[])=>call[0]==='bind_verified_liff_account_atomic')).toBe(false);
   expect(admin.auth.admin.generateLink).not.toHaveBeenCalled();expect(session.auth.verifyOtp).not.toHaveBeenCalled();
+ });
+ test('refusal keeps the saved local destination so the user returns there after logging in',async()=>{
+  unknownIdentity();const previous=store.get.getMockImplementation();
+  store.get.mockImplementation((name:string)=>name==='line_oauth_redirect'?{value:'/facility/abc/book?menu=1'}:previous(name));
+  expect((await run()).headers.get('location')).toBe(`https://example.invalid/auth/login?error=line_not_linked&redirect=${encodeURIComponent('/facility/abc/book?menu=1')}`);
+ });
+ test.each(['//evil.invalid',''])('refusal never forwards an unsafe or empty destination %p',async redirect=>{
+  unknownIdentity();const previous=store.get.getMockImplementation();
+  store.get.mockImplementation((name:string)=>name==='line_oauth_redirect'?{value:redirect}:previous(name));
+  expect((await run()).headers.get('location')).toBe('https://example.invalid/auth/login?error=line_not_linked&redirect=%2Fmypage');
  });
  test('signed OIDC email of an unknown LINE identity never creates or matches an account',async()=>{
   provider({access_token:'token',id_token:signed({email:'existing@example.invalid'})});unknownIdentity();

@@ -200,7 +200,8 @@ export async function GET(request: NextRequest) {
       // LINE からメールアドレスを受け取れないため、作ると仮のアドレスの別アカウントになり、
       // メールで登録済みの人のアカウントが二重になる。まだどのアカウントにもつながっていない
       // LINE は、ログイン後にマイページの LINE 連携でつないでもらう。
-      return NextResponse.redirect(`${origin}/auth/login?error=${LINE_NOT_LINKED_ERROR}`);
+      // 予約ページなどから来た人が、ログインしてそのまま元の画面へ戻れるよう戻り先を保つ。
+      return NextResponse.redirect(`${origin}/auth/login?error=${LINE_NOT_LINKED_ERROR}&redirect=${encodeURIComponent(safeRedirect)}`);
     }
     const bound = await adminSupabase.rpc('bind_verified_liff_account_atomic', { p_actor_id: actorId, p_line_user_id: lineProfile.userId });
     if (bound.error || bound.data !== 'linked') return NextResponse.redirect(`${origin}/auth/login?error=line_link_required`);
