@@ -134,20 +134,6 @@ test('OAuth can navigate immediately, but an OAuth failure restores input protec
   expect(failed.defaultPrevented).toBe(true);
 });
 
-test('consented LINE submission releases protection and a back-forward restore reinstates it', async () => {
-  mockLineLoginEnabled = true;
-  render(<SignupPage />);
-  await fillFormAndAwaitMeter();
-  fireEvent.submit(screen.getByTestId('signup-line-form'));
-  const approvedDeparture = new Event('beforeunload', { cancelable: true });
-  window.dispatchEvent(approvedDeparture);
-  expect(approvedDeparture.defaultPrevented).toBe(false);
-  fireEvent(window, new PageTransitionEvent('pageshow', { persisted: true }));
-  const restored = new Event('beforeunload', { cancelable: true });
-  window.dispatchEvent(restored);
-  expect(restored.defaultPrevented).toBe(true);
-});
-
 test('the strength meter reflects typing and native autofill when the field is focused or left', async () => {
   render(<SignupPage />);
   const field = screen.getByLabelText('パスワード *') as HTMLInputElement;
@@ -559,44 +545,24 @@ describe('店舗アカウント作成（掲載申込の続き）', () => {
   });
 });
 
-test('LINE registration requires the same terms consent as Google before leaving the page', async () => {
+/**
+ * 2026-11-29 本人決定（案A）：LINE では新しいアカウントを作らない（メール等の既存アカウントと二重になるため）。
+ * 登録画面には LINE へ飛ぶ導線を一切置かず、登録後にマイページで LINE 連携する案内だけを出す。
+ */
+test('signup offers no LINE registration and explains linking LINE from the mypage after signing up', () => {
   mockLineLoginEnabled = true;
-  render(<SignupPage />);
-  const form = screen.getByTestId('signup-line-form');
-  // fireEvent.submit は preventDefault されたとき false を返す（=送信しない）。
-  expect(fireEvent.submit(form)).toBe(false);
-  await screen.findByText('LINEで登録する場合も、利用規約とプライバシーポリシーへの同意が必要です。');
-  fireEvent.click(screen.getByRole('checkbox', { name: /利用規約/ }));
-  expect(fireEvent.submit(form)).toBe(true);
+  const { container } = render(<SignupPage />);
+  expect(screen.queryByRole('button', { name: 'LINEで登録' })).not.toBeInTheDocument();
+  expect(screen.queryByTestId('signup-line-form')).not.toBeInTheDocument();
+  expect(container.querySelector('form[action*="/api/auth/line"], a[href*="/api/auth/line"]')).toBeNull();
+  expect(screen.getByTestId('signup-line-guide')).toHaveTextContent('LINEで新しく登録することはできません');
+  expect(screen.getByTestId('signup-line-guide')).toHaveTextContent('マイページの「LINE連携」');
 });
 
-/**
- * 同意は URL ではなく、同一オリジンのフォーム POST で渡す（サーバーが CSRF を検証する）。
- * URL で渡していた版は、公開された同意マーカー付きの /api/auth/line を直接開く・共有するだけで
- * 同意なしに新規アカウントが作れた（PR#793 レビュー P2）。
- */
-test('LINE registration is a same-origin POST form whose consent is filled only after the terms checkbox', () => {
-  mockLineLoginEnabled = true;
-  mockSearchParams = new URLSearchParams({ redirect: '/mypage/bookings' });
+test('signup shows no LINE guide while LINE login is not enabled', () => {
+  mockLineLoginEnabled = false;
   render(<SignupPage />);
-  const button = screen.getByRole('button', { name: 'LINEで登録' });
-  const form = button.closest('form')!;
-  expect(form).toBe(screen.getByTestId('signup-line-form'));
-  expect(form.getAttribute('method')).toBe('post');
-  expect(form.getAttribute('action')).toBe('/api/auth/line');
-  expect(button).toHaveAttribute('type', 'submit');
-  // ログイン・登録の開始に GET のリンクを使わない（URL は誰でも作れる）。
-  expect(screen.queryByRole('link', { name: 'LINEで登録' })).not.toBeInTheDocument();
-  expect(document.querySelector('a[href*="/api/auth/line"]')).toBeNull();
-
-  const fields = () => Object.fromEntries(new FormData(form).entries());
-  expect(fields()).toEqual({ redirect: '/mypage/bookings', intent: 'signup', consent: '' });
-
-  fireEvent.click(screen.getByRole('checkbox', { name: /利用規約/ }));
-  expect(fields()).toEqual({ redirect: '/mypage/bookings', intent: 'signup', consent: 'agreed' });
-
-  fireEvent.click(screen.getByRole('checkbox', { name: /利用規約/ }));
-  expect(fields()).toEqual({ redirect: '/mypage/bookings', intent: 'signup', consent: '' });
+  expect(screen.queryByTestId('signup-line-guide')).not.toBeInTheDocument();
 });
 
 test('the signup page never ships the server-side terms-edition marker', () => {
@@ -607,31 +573,6 @@ test('the signup page never ships the server-side terms-edition marker', () => {
   const { container } = render(<SignupPage />);
   fireEvent.click(screen.getByRole('checkbox', { name: /利用規約/ }));
   expect(container.innerHTML).not.toContain(LINE_SIGNUP_CONSENT_MARKER);
-});
-
-test('LINE registration cannot be submitted while email signup is in flight', async () => {
-  mockLineLoginEnabled = true;
-  mockSignUp.mockReturnValue(new Promise(() => {}));
-  render(<SignupPage />);
-  fillForm(); submit();
-  const button = screen.getByRole('button', { name: 'LINEで登録' });
-  await waitFor(() => expect(button).toBeDisabled());
-  expect(fireEvent.submit(screen.getByTestId('signup-line-form'))).toBe(false);
-  expect(screen.queryByText('LINEで登録する場合も、利用規約とプライバシーポリシーへの同意が必要です。')).not.toBeInTheDocument();
-});
-
-test('callback refusal without consent shows a clear Japanese message on the signup page', () => {
-  mockSearchParams = new URLSearchParams({ error: 'line_consent_required', redirect: '/mypage' });
-  render(<SignupPage />);
-  expect(screen.getByTestId('signup-line-consent-required'))
-    .toHaveTextContent('LINEで登録するには、利用規約・プライバシーポリシーへの同意が必要です');
-  expect(screen.getByTestId('signup-line-consent-required')).toHaveAttribute('role', 'alert');
-});
-
-test('signup page shows no LINE consent message without the error code', () => {
-  mockSearchParams = new URLSearchParams({ error: 'something_else' });
-  render(<SignupPage />);
-  expect(screen.queryByTestId('signup-line-consent-required')).not.toBeInTheDocument();
 });
 
 test('signup shows the same password rule as reset and rejects a password over the 72-byte bcrypt limit', async () => {
@@ -646,13 +587,12 @@ test('signup shows the same password rule as reset and rejects a password over t
 });
 
 /**
- * 外部登録（Google・LINE）の同意エラーは、同意欄の直下に出して欄へ移る。
+ * 外部登録（Google）の同意エラーは、同意欄の直下に出して欄へ移る。
  * 以前は画面上部に固定のトーストで出しており、スマホでは文句を言っている同意欄そのものを覆っていた。
  */
 describe('external signup consent errors are shown inline under the checkbox', () => {
   test.each([
     ['Google', 'Googleで登録する場合も、利用規約とプライバシーポリシーへの同意が必要です。'],
-    ['LINE', 'LINEで登録する場合も、利用規約とプライバシーポリシーへの同意が必要です。'],
   ])('%s: inline error, focus on the checkbox, no toast; checking it clears the error', async (provider, message) => {
     mockLineLoginEnabled = true;
     const scroll = jest.fn();
@@ -661,8 +601,8 @@ describe('external signup consent errors are shown inline under the checkbox', (
     try {
       render(<SignupPage />);
       const checkbox = screen.getByRole('checkbox', { name: /利用規約/ });
-      if (provider === 'Google') fireEvent.click(screen.getByRole('button', { name: 'Googleで登録' }));
-      else expect(fireEvent.submit(screen.getByTestId('signup-line-form'))).toBe(false);
+      expect(provider).toBe('Google');
+      fireEvent.click(screen.getByRole('button', { name: 'Googleで登録' }));
       const error = await screen.findByText(message);
       expect(error).toHaveAttribute('id', 'signup-terms-error');
       expect(error).toHaveAttribute('role', 'alert');

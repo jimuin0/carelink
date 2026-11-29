@@ -59,7 +59,9 @@ function LoginContent() {
   const storeManagementLogin = isStoreManagementRedirect(redirect);
   const errorParam = searchParams.get('error');
   const [toast, setToast] = useState<{ type: 'success' | 'error'; message: string } | null>(
-    errorParam === 'line_link_required'
+    errorParam === 'line_not_linked'
+      ? { type: 'error', message: 'このLINEアカウントは、まだCareLinkのアカウントにつながっていません。メールアドレスまたはGoogleでログインしてから、マイページの「LINE連携」でつないでください。はじめての方は新規登録をお願いします。' }
+      : errorParam === 'line_link_required'
       ? { type: 'error', message: 'LINE の連携を再確認してください。以前からお使いのアカウントでログインして、LINE を連携してください。' }
       : errorParam === 'line_auth_unavailable'
         ? { type: 'error', message: 'LINE ログインの確認結果が不明です。時間をおいて同じ LINE アカウントで再確認してください。' }

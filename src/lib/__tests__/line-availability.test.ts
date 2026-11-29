@@ -117,7 +117,11 @@ describe('認証画面の LINE ログインは isLineLoginEnabled に従属す�
    * 「関数を import しているか」だけでは、ガードの外に LINE リンクを1本足す改変を
    * 検知できない。LINE へ飛ぶ導線が【必ず】ガード内にあることを直接確かめる。
    */
-  test.each(AUTH_PAGES)('%s に無条件の /api/auth/line 導線が無い', (path) => {
+  test('src/app/auth/signup/page.tsx には /api/auth/line への導線が1本も無い（2026-11-29 案A：LINE で新規作成しない）', () => {
+    expect(read('src/app/auth/signup/page.tsx')).not.toContain('/api/auth/line');
+  });
+
+  test.each([AUTH_PAGES[1]])('%s に無条件の /api/auth/line 導線が無い', (path) => {
     const src = read(path);
     const guardAt = src.indexOf('isLineLoginEnabled() && (');
     // ガード内の導線はログイン画面がリンク（</a>）、登録画面が同意つきの POST フォーム（</form>・
