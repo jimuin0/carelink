@@ -483,3 +483,11 @@ test('a failed navigation releases its latch so the user can explicitly retry', 
   submit();
   await waitFor(() => expect(mockPush).toHaveBeenCalledTimes(2));
 });
+
+test('まだつながっていない LINE は、ログイン後にマイページで連携するよう案内する（2026-11-29 案A）', () => {
+  mockParams = new URLSearchParams({ error: 'line_not_linked' });
+  render(<LoginPage />);
+  expect(screen.getByText(/このLINEアカウントは、まだCareLinkのアカウントにつながっていません/)).toBeVisible();
+  expect(screen.getByText(/マイページの「LINE連携」でつないでください/)).toBeVisible();
+  expect(screen.queryByText('LINEログインに失敗しました。もう一度お試しください。')).not.toBeInTheDocument();
+});

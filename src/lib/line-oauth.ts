@@ -28,6 +28,8 @@ export const LINE_SIGNUP_CONSENT_AGREED = 'agreed';
 export const LINE_SIGNUP_CONSENT_MARKER = `terms-${REGISTRATION_TERMS_SHA256}`;
 export const LINE_SIGNUP_CONSENT_COOKIE = 'line_oauth_signup_consent';
 export const LINE_CONSENT_REQUIRED_ERROR = 'line_consent_required';
+/** まだどの CareLink アカウントにもつながっていない LINE でログインしようとしたときの error 値。 */
+export const LINE_NOT_LINKED_ERROR = 'line_not_linked';
 /** LINE の認可エンドポイント。middleware の CSP form-action はこのオリジンを許可する。 */
 export const LINE_AUTHORIZE_URL = 'https://access.line.me/oauth2/v2.1/authorize';
 

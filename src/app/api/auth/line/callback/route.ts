@@ -1,7 +1,7 @@
 import { createServerClient, type CookieOptions } from '@supabase/ssr';
 import { cookies } from 'next/headers';
 import { NextRequest, NextResponse } from 'next/server';
-import { createHmac, timingSafeEqual } from 'crypto';
+import { timingSafeEqual } from 'crypto';
 import { safeCaptureException } from '@/lib/safe';
 import { alertCaughtError } from '@/lib/alert';
 import { createServiceRoleClient } from '@/lib/supabase-server';
@@ -11,8 +11,7 @@ import { resolveVerifiedLineOwner } from '@/lib/verified-line-owner';
 import { createServerSupabaseAuthClient } from '@/lib/supabase-server-auth';
 import { verifyAuthUser } from '@/lib/auth-verification';
 import {
-  isCurrentLineSignupConsent,
-  LINE_CONSENT_REQUIRED_ERROR,
+  LINE_NOT_LINKED_ERROR,
   LINE_SIGNUP_CONSENT_COOKIE,
   lineOAuthCallbackUrl,
   lineOAuthOrigin,
@@ -36,16 +35,6 @@ function timingSafeStrEqual(a: string, b: string): boolean {
   return timingSafeEqual(ba, bb);
 }
 
-/** Stable secret-derived address for a new LINE-only account. It does not
- * authorize an existing account; only provider-verified binding or admin-issued
- * app_metadata can do that. */
-function syntheticLineEmail(userId: string): string {
-  // ここに到達する時点で LINE_CHANNEL_SECRET は必須（上流のトークン交換で使用済み）。
-  const secret = process.env.LINE_CHANNEL_SECRET!;
-  const digest = createHmac('sha256', secret).update(userId).digest('hex');
-  return `line_${digest}@line.carelink.local`;
-}
-
 export async function GET(request: NextRequest) {
   // 🔴 リダイレクト先と token 交換の redirect_uri は request.url から作らない
   // （Vercel では内部ホスト 0.0.0.0:3000 になる。開始ルートと同じ公開 origin に揃える）。
@@ -62,7 +51,6 @@ export async function GET(request: NextRequest) {
   const cookieStore = await cookies();
   const savedState = cookieStore.get('line_oauth_state')?.value;
   const linkActor = cookieStore.get('line_oauth_link_actor')?.value;
-  const signupConsent = cookieStore.get(LINE_SIGNUP_CONSENT_COOKIE)?.value;
   const redirect = cookieStore.get('line_oauth_redirect')?.value || '/mypage';
   const safeRedirect = redirect.startsWith('/') && !redirect.startsWith('//') ? redirect : '/mypage';
 
@@ -139,8 +127,7 @@ export async function GET(request: NextRequest) {
       return NextResponse.redirect(`${origin}/auth/login?error=line_profile_failed`);
     }
 
-    // Extract email from id_token with HMAC-SHA256 signature verification (LINE OIDC HS256)
-    let email: string | null = null;
+    // Verify id_token with HMAC-SHA256 signature (LINE OIDC HS256)
     if (tokens.id_token) {
       try {
         const parts = tokens.id_token.split('.');
@@ -172,7 +159,6 @@ export async function GET(request: NextRequest) {
             payload.exp <= Date.now() / 1000 || (payload.email !== undefined && (typeof payload.email !== 'string' || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(payload.email)))) {
             return NextResponse.redirect(`${origin}/auth/login?error=line_token_invalid`);
           }
-          email = payload.email ?? null;
         }
       } catch {
         // ★ id_token 検証中に例外が出た場合は fallback email に流さず明確に拒否する。
@@ -210,38 +196,11 @@ export async function GET(request: NextRequest) {
       const legacy = await adminSupabase.rpc('line_identity_requires_reconfirmation', { p_line_user_id: lineProfile.userId });
       if (legacy.error || typeof legacy.data !== 'boolean') return NextResponse.redirect(`${origin}/auth/login?error=line_auth_unavailable`);
       if (legacy.data) return NextResponse.redirect(`${origin}/auth/login?error=line_link_required`);
-      // 新規アカウントは、登録画面で現在の利用規約・プライバシーポリシーに同意して始めた場合だけ作る。
-      // ログイン画面・直リンク・古い版の同意からは作らず、同意できる登録画面へ戻す
-      // （既存の LINE 連携済みアカウントのログインは上で actorId が決まるのでここを通らない）。
-      if (!isCurrentLineSignupConsent(signupConsent)) {
-        return NextResponse.redirect(`${origin}/auth/signup?error=${LINE_CONSENT_REQUIRED_ERROR}&redirect=${encodeURIComponent(safeRedirect)}`);
-      }
-      email ??= syntheticLineEmail(lineProfile.userId);
-      let created: Awaited<ReturnType<typeof adminSupabase.auth.admin.createUser>> | null = null;
-      try {
-        created = await adminSupabase.auth.admin.createUser({
-          email, email_confirm: true,
-          app_metadata: { carelink_line_identity_version: 1, carelink_line_user_id: lineProfile.userId },
-          user_metadata: { display_name: lineProfile.displayName, avatar_url: lineProfile.pictureUrl || '' },
-        });
-      } catch { /* The trusted marker below is the only recovery evidence. */ }
-      if (created && !created.error && created.data?.user?.id) actorId = created.data.user.id;
-      else {
-        // A lost create response is recovered only from the trusted admin marker.
-        // Never generateLink after an unrelated already-existing email error.
-        const recovered = await adminSupabase.rpc('find_trusted_line_auth_user', { p_line_user_id: lineProfile.userId });
-        if (recovered.error) return NextResponse.redirect(`${origin}/auth/login?error=line_auth_unavailable`);
-        if (typeof recovered.data !== 'string' || !recovered.data) {
-          const existingEmail = created?.error?.code === 'email_exists' || created?.error?.code === 'user_already_exists';
-          return NextResponse.redirect(`${origin}/auth/login?error=${existingEmail ? 'line_link_required' : 'line_auth_unavailable'}`);
-        }
-        actorId = recovered.data;
-      }
-      // Admin creation crosses an external transaction. A successful response
-      // must also match the sole trusted database candidate; duplicate markers
-      // or an unknown result never authorize binding or magic-link issuance.
-      const confirmed = await adminSupabase.rpc('find_trusted_line_auth_user', { p_line_user_id: lineProfile.userId });
-      if (confirmed.error || confirmed.data !== actorId) return NextResponse.redirect(`${origin}/auth/login?error=line_auth_unavailable`);
+      // 2026-11-29 本人決定（案A）：LINE では新しいアカウントを作らない。
+      // LINE からメールアドレスを受け取れないため、作ると仮のアドレスの別アカウントになり、
+      // メールで登録済みの人のアカウントが二重になる。まだどのアカウントにもつながっていない
+      // LINE は、ログイン後にマイページの LINE 連携でつないでもらう。
+      return NextResponse.redirect(`${origin}/auth/login?error=${LINE_NOT_LINKED_ERROR}`);
     }
     const bound = await adminSupabase.rpc('bind_verified_liff_account_atomic', { p_actor_id: actorId, p_line_user_id: lineProfile.userId });
     if (bound.error || bound.data !== 'linked') return NextResponse.redirect(`${origin}/auth/login?error=line_link_required`);

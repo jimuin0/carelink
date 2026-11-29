@@ -29,7 +29,7 @@ function setup(owned=false) {
  store={get:jest.fn((name:string)=>name==='line_oauth_state'?{value:'state'}:name==='line_oauth_redirect'?{value:'/mypage'}:name===LINE_SIGNUP_CONSENT_COOKIE?{value:LINE_SIGNUP_CONSENT_MARKER}:undefined),delete:jest.fn(),getAll:jest.fn(()=>[]),set:jest.fn()};
  (cookies as jest.Mock).mockResolvedValue(store);
  admin={from:jest.fn((table:string)=>{const q:any={};q.select=jest.fn(()=>q);q.eq=jest.fn(()=>q);q.maybeSingle=jest.fn().mockResolvedValue({data:owned?(table==='profiles'?{id:actor}:{user_id:actor,proof_version:1,verified_at:'2026-10-09T00:00:00Z'}):null,error:null});return q;}),
- rpc:jest.fn((name:string)=>Promise.resolve({data:name==='find_trusted_line_auth_user'?(admin.auth.admin.createUser.mock.calls.length?actor:null):name==='line_identity_requires_reconfirmation'?false:'linked',error:null})),
+ rpc:jest.fn((name:string)=>Promise.resolve({data:name==='find_trusted_line_auth_user'?actor:name==='line_identity_requires_reconfirmation'?false:'linked',error:null})),
  auth:{admin:{createUser:jest.fn().mockResolvedValue({data:{user:{id:actor}},error:null}),getUserById:jest.fn().mockResolvedValue({data:{user:{id:actor,email:'synthetic@example.invalid',user_metadata:{}}},error:null}),generateLink:jest.fn().mockResolvedValue({data:{user:{id:actor},properties:{hashed_token:'hash'}},error:null}),updateUserById:jest.fn()}}};
  (createServiceRoleClient as jest.Mock).mockReturnValue(admin);
  session={auth:{verifyOtp:jest.fn().mockResolvedValue({data:{user:{id:actor}},error:null})}};
@@ -44,13 +44,11 @@ test.each(['?error=access_denied','?code=code','?state=state','?code=code&state=
 test('missing state cookie never grants Auth',async()=>{store.get.mockReturnValue(undefined);expect((await run()).headers.get('location')).toContain('line_invalid_state');});
 test('OAuth cookies consumed before any upstream operation',async()=>{await run();expect(store.delete).toHaveBeenCalledWith('line_oauth_state');expect(store.delete).toHaveBeenCalledWith('line_oauth_redirect');});
 test.each([null,'192.0.2.2','untrusted, 192.0.2.3'])('trusted IP rate guard %p',async ip=>{await GET(request(undefined,ip));expect(checkRateLimit).toHaveBeenCalledWith(null,ip===null?'unknown':ip.split(', ').pop(),10,60000,'line-callback');});
-test('verified new LINE-only identity records server app metadata and binds before Auth',async()=>{expect((await run()).headers.get('location')).toBe('https://example.invalid/mypage');const input=admin.auth.admin.createUser.mock.calls[0][0];expect(input.app_metadata).toEqual({carelink_line_identity_version:1,carelink_line_user_id:'U_actor'});expect(input.user_metadata).not.toHaveProperty('line_user_id');expect(admin.rpc).toHaveBeenCalledWith('bind_verified_liff_account_atomic',{p_actor_id:actor,p_line_user_id:'U_actor'});expect(admin.auth.admin.updateUserById).not.toHaveBeenCalled();});
-test('no provider email uses stable secret-derived synthetic address',async()=>{await run();expect(admin.auth.admin.createUser.mock.calls[0][0].email).toBe(`line_${createHmac('sha256','secret').update('U_actor').digest('hex')}@line.carelink.local`);});
 test('channel code exchange and profile use bounded server requests',async()=>{await run();expect((fetch as jest.Mock).mock.calls[0][1]).toMatchObject({method:'POST',signal:expect.any(AbortSignal)});expect((fetch as jest.Mock).mock.calls[1][1]).toMatchObject({headers:{Authorization:'Bearer provider-token'},signal:expect.any(AbortSignal)});});
 test.each(['//evil.invalid','/mypage/bookings',''])('saved redirect remains local %p',async redirect=>{const get=store.get.getMockImplementation();store.get.mockImplementation((name:string)=>name==='line_oauth_redirect'?{value:redirect}:get(name));expect((await run()).headers.get('location')).toBe(`https://example.invalid${redirect.startsWith('//')||!redirect?'/mypage':redirect}`);});
 test.each(['token-http','token-json','token-empty','token-type','profile-http','profile-json','profile-malformed'])('provider failure %s grants no Auth',async kind=>{global.fetch=jest.fn((url:string)=>{if(url.includes('/token')){if(kind==='token-http')return Promise.resolve(new Response('',{status:500}));if(kind==='token-json')return Promise.resolve(new Response('{'));if(kind==='token-empty')return Promise.resolve(new Response('{}'));if(kind==='token-type')return Promise.resolve(new Response('{"access_token":1}'));return Promise.resolve(new Response('{"access_token":"token"}'));}return Promise.resolve(kind==='profile-http'?new Response('',{status:503}):kind==='profile-json'?new Response('{'):new Response('{}'));});expect((await run()).headers.get('location')).toContain(kind.startsWith('token')?'line_token_failed':'line_profile_failed');expect(admin.auth.admin.createUser).not.toHaveBeenCalled();expect(session.auth.verifyOtp).not.toHaveBeenCalled();});
 test('provider throw remains unknown, never emits a magic link',async()=>{global.fetch=jest.fn().mockRejectedValue(new Error('synthetic transport'));expect((await run()).headers.get('location')).toContain('line_unexpected');expect(admin.auth.admin.generateLink).not.toHaveBeenCalled();});
-test('valid OIDC email requires signature, channel, subject, issuer and expiry',async()=>{provider({access_token:'token',id_token:signed({email:'verified@example.invalid'})});await run();expect(admin.auth.admin.createUser.mock.calls[0][0].email).toBe('verified@example.invalid');});
+test('valid signed OIDC with email logs the linked account in without creating one',async()=>{provider({access_token:'token',id_token:signed({email:'verified@example.invalid'})});expect((await run()).headers.get('location')).toBe('https://example.invalid/mypage');expect(admin.auth.admin.createUser).not.toHaveBeenCalled();});
 test.each([{aud:'other'},{sub:'U_other'},{iss:'https://other.invalid'},{exp:1},{exp:'future'},{email:1},{email:'invalid-email'}])('signed but invalid OIDC claims %p refused',async claims=>{provider({access_token:'token',id_token:signed(claims)});expect((await run()).headers.get('location')).toContain('line_token_invalid');expect(admin.auth.admin.createUser).not.toHaveBeenCalled();});
 test.each(['a.b','a.b.c',''])('malformed provided ID token %p refused or absent',async idToken=>{provider({access_token:'token',id_token:idToken});const loc=(await run()).headers.get('location');expect(loc).toContain(idToken?'line_token_invalid':'/mypage');});
 test('wrong JWT algorithm refused despite valid HMAC bytes',async()=>{provider({access_token:'token',id_token:signed({},{alg:'none'})});expect((await run()).headers.get('location')).toContain('line_token_invalid');});
@@ -61,8 +59,6 @@ test('trusted app marker recovers exact Auth account before any creation',async(
 test.each([null,actor])('identity lookup data+error %p cannot issue Auth',async data=>{admin.rpc.mockResolvedValue({data,error:{code:'XX000'}});expect((await run()).headers.get('location')).toContain('line_auth_unavailable');expect(admin.auth.admin.generateLink).not.toHaveBeenCalled();});
 test.each([false,undefined,{}])('malformed trusted lookup %p fails closed',async data=>{admin.rpc.mockResolvedValue({data,error:null});expect((await run()).headers.get('location')).toContain('line_auth_unavailable');});
 test.each([null,undefined,'not-a-boolean'])('malformed legacy verdict %p fails closed',async data=>{admin.rpc.mockImplementation((name:string)=>Promise.resolve({data:name==='find_trusted_line_auth_user'?null:data,error:null}));expect((await run()).headers.get('location')).toContain('line_auth_unavailable');expect(admin.auth.admin.createUser).not.toHaveBeenCalled();});
-test('unrelated existing email never causes magic link issuance',async()=>{admin.rpc.mockImplementation((name:string)=>Promise.resolve({data:name==='find_trusted_line_auth_user'?null:false,error:null}));admin.auth.admin.createUser.mockResolvedValue({data:{user:{id:other}},error:{code:'email_exists'}});expect((await run()).headers.get('location')).toContain('line_link_required');expect(admin.auth.admin.generateLink).not.toHaveBeenCalled();});
-test('lost create response recovers only exact trusted app marker',async()=>{admin.auth.admin.createUser.mockResolvedValue({data:null,error:{code:'request_failed'}});let lookups=0;admin.rpc.mockImplementation((name:string)=>Promise.resolve({data:name==='find_trusted_line_auth_user'?(++lookups===1?null:actor):name==='line_identity_requires_reconfirmation'?false:'linked',error:null}));expect((await run()).headers.get('location')).toContain('/mypage');expect(admin.auth.admin.createUser).toHaveBeenCalledTimes(1);});
 test.each(['conflict',null,'invalid'])('binding result %p never establishes Auth',async data=>{setup(true);admin.rpc.mockResolvedValue({data,error:null});expect((await run()).headers.get('location')).toContain('line_link_required');expect(admin.auth.admin.generateLink).not.toHaveBeenCalled();expect(session.auth.verifyOtp).not.toHaveBeenCalled();});
 test('binding data+error cannot establish Auth',async()=>{setup(true);admin.rpc.mockResolvedValue({data:'linked',error:{code:'XX000'}});expect((await run()).headers.get('location')).toContain('line_link_required');expect(session.auth.verifyOtp).not.toHaveBeenCalled();});
 test.each([{data:{user:null},error:null},{data:{user:{id:other,email:'other@example.invalid'}},error:null},{data:{user:{id:actor,email:null}},error:null},{data:{user:{id:actor,email:'ok@example.invalid'}},error:{code:'XX000'}}])('Auth lookup unexpected/error %p cannot issue a link',async result=>{admin.auth.admin.getUserById.mockResolvedValue(result);expect((await run()).headers.get('location')).toContain('line_auth_unavailable');expect(admin.auth.admin.generateLink).not.toHaveBeenCalled();});
@@ -86,14 +82,6 @@ test.each([null,{id:other}])('link callback current actor %p cannot bind the sav
 test('link callback Auth data+error cannot grant a binding',async()=>{linkMode({id:actor},{status:503});expect((await run()).headers.get('location')).toContain('line_auth_unavailable');expect(admin.rpc).not.toHaveBeenCalled();});
 test.each([{data:'linked',error:{code:'XX000'}},{data:null,error:null},{data:'unexpected',error:null}])('link callback ambiguous mutation %p remains unknown',async result=>{linkMode();admin.rpc.mockResolvedValue(result);expect((await run()).headers.get('location')).toContain('line_auth_unavailable');expect(admin.auth.admin.generateLink).not.toHaveBeenCalled();});
 test('link callback conflicting owner does not switch either account',async()=>{linkMode();admin.rpc.mockResolvedValue({data:'conflict',error:null});expect((await run()).headers.get('location')).toContain('line_link_required');expect(admin.auth.admin.generateLink).not.toHaveBeenCalled();});
-test('SDK create throw can recover only the trusted identity marker',async()=>{
- admin.auth.admin.createUser.mockRejectedValue(new Error('lost response'));let lookups=0;
- admin.rpc.mockImplementation((name:string)=>Promise.resolve({data:name==='find_trusted_line_auth_user'?(++lookups===1?null:actor):name==='line_identity_requires_reconfirmation'?false:'linked',error:null}));
- expect((await run()).headers.get('location')).toContain('/mypage');expect(admin.auth.admin.createUser).toHaveBeenCalledTimes(1);
-});
-test('unconfirmed creation cannot become a successful login or a fresh-user assertion',async()=>{admin.rpc.mockImplementation((name:string)=>Promise.resolve({data:name==='find_trusted_line_auth_user'?null:false,error:null}));
- admin.auth.admin.createUser.mockResolvedValue({data:null,error:{code:'request_failed'}});expect((await run()).headers.get('location')).toContain('line_auth_unavailable');expect(admin.auth.admin.generateLink).not.toHaveBeenCalled();
-});
 
 test.each([null,{id:other},{id:actor}])('SDK cookie writes are not published on error or wrong-user result %p',async user=>{
  (createServerClient as jest.Mock).mockImplementation((_url,_key,opts)=>({auth:{verifyOtp:jest.fn().mockImplementation(async()=>{opts.cookies.setAll([{name:'sb-session',value:'test',options:{}}]);return {data:{user},error:user?.id===actor?{code:'XX000'}:null};})}}));
@@ -105,58 +93,43 @@ test('SDK cookies publish only after the exact actor result and ignore later cha
  write([{name:'sb-session',value:'late',options:{}}]);expect(store.set).toHaveBeenCalledTimes(1);
 });
 
-test('signed OIDC with no email uses the trusted synthetic creation path',async()=>{provider({access_token:'token',id_token:signed()});expect((await run()).headers.get('location')).toContain('/mypage');expect(admin.auth.admin.createUser.mock.calls[0][0].email).toContain('@line.carelink.local');});
 
 test('ambiguous trusted Auth recovery stops before creation, binding or session issuance',async()=>{
  admin.rpc.mockResolvedValue({data:null,error:{code:'P0001',message:'LINE_AUTH_IDENTITY_AMBIGUOUS'}});
  expect((await run()).headers.get('location')).toContain('line_auth_unavailable');expect(admin.auth.admin.createUser).not.toHaveBeenCalled();expect(admin.auth.admin.generateLink).not.toHaveBeenCalled();expect(session.auth.verifyOtp).not.toHaveBeenCalled();
 });
-test.each([{data:null,error:{code:'P0001',message:'LINE_AUTH_IDENTITY_AMBIGUOUS'}},{data:actor,error:{code:'XX000'}},{data:other,error:null},{data:null,error:null}])('creation response cannot override ambiguous/missing/wrong trusted DB result %p',async result=>{
- let lookups=0;admin.rpc.mockImplementation((name:string)=>Promise.resolve(name==='find_trusted_line_auth_user'?(++lookups===1?{data:null,error:null}:result):{data:false,error:null}));
- expect((await run()).headers.get('location')).toContain('line_auth_unavailable');expect(admin.auth.admin.createUser).toHaveBeenCalledTimes(1);expect(admin.rpc.mock.calls.some(call=>call[0]==='bind_verified_liff_account_atomic')).toBe(false);expect(admin.auth.admin.generateLink).not.toHaveBeenCalled();expect(session.auth.verifyOtp).not.toHaveBeenCalled();
-});
-test('lost creation with duplicate markers is unavailable even if original SDK error is email-exists',async()=>{
- admin.auth.admin.createUser.mockResolvedValue({data:null,error:{code:'email_exists'}});let lookups=0;
- admin.rpc.mockImplementation((name:string)=>Promise.resolve(name==='find_trusted_line_auth_user'?(++lookups===1?{data:null,error:null}:{data:null,error:{code:'P0001',message:'LINE_AUTH_IDENTITY_AMBIGUOUS'}}):{data:false,error:null}));
- expect((await run()).headers.get('location')).toContain('line_auth_unavailable');expect(admin.auth.admin.generateLink).not.toHaveBeenCalled();
-});
 
 /** 同意 Cookie を差し替える（undefined=Cookie 無し）。 */
 function withConsent(value:string|undefined){const previous=store.get.getMockImplementation();store.get.mockImplementation((name:string)=>name===LINE_SIGNUP_CONSENT_COOKIE?(value===undefined?undefined:{value}):previous(name));}
-describe('server-side terms consent for new LINE accounts (PR#792 review P2)',()=>{
+/** どのアカウントにもつながっていない LINE（既存の所有者も信頼済みの印も無く、再確認も不要）。 */
+function unknownIdentity(){admin.rpc.mockImplementation((name:string)=>Promise.resolve({data:name==='find_trusted_line_auth_user'?null:name==='line_identity_requires_reconfirmation'?false:'linked',error:null}));}
+describe('LINE では新しいアカウントを作らない（2026-11-29 案A）',()=>{
  test.each([
-  ['no consent cookie (login page or direct /api/auth/line link)',undefined],
-  ['empty consent cookie',''],
+  ['current-edition consent cookie',LINE_SIGNUP_CONSENT_MARKER],
+  ['no consent cookie',undefined],
   ['stale terms edition','terms-0000000000000000000000000000000000000000000000000000000000000000'],
- ])('%s: unknown LINE identity is refused and no user is created',async(_label,value)=>{
-  withConsent(value);
-  expect((await run()).headers.get('location')).toBe('https://example.invalid/auth/signup?error=line_consent_required&redirect=%2Fmypage');
+ ])('%s: unknown LINE identity is sent to login with line_not_linked and nothing is created',async(_label,value)=>{
+  withConsent(value);unknownIdentity();
+  expect((await run()).headers.get('location')).toBe('https://example.invalid/auth/login?error=line_not_linked');
   expect(admin.auth.admin.createUser).not.toHaveBeenCalled();
   expect(admin.rpc.mock.calls.some((call:any[])=>call[0]==='bind_verified_liff_account_atomic')).toBe(false);
   expect(admin.auth.admin.generateLink).not.toHaveBeenCalled();expect(session.auth.verifyOtp).not.toHaveBeenCalled();
  });
- test('refusal keeps the saved local redirect so the signup page can continue the same flow',async()=>{
-  withConsent(undefined);const previous=store.get.getMockImplementation();
-  store.get.mockImplementation((name:string)=>name==='line_oauth_redirect'?{value:'/admin/onboarding?handoff=registration'}:previous(name));
-  expect((await run()).headers.get('location')).toBe(`https://example.invalid/auth/signup?error=line_consent_required&redirect=${encodeURIComponent('/admin/onboarding?handoff=registration')}`);
+ test('signed OIDC email of an unknown LINE identity never creates or matches an account',async()=>{
+  provider({access_token:'token',id_token:signed({email:'existing@example.invalid'})});unknownIdentity();
+  expect((await run()).headers.get('location')).toContain('/auth/login?error=line_not_linked');
+  expect(admin.auth.admin.createUser).not.toHaveBeenCalled();expect(admin.auth.admin.generateLink).not.toHaveBeenCalled();
  });
- test('current-edition consent creates the account and the consent cookie is consumed',async()=>{
-  expect((await run()).headers.get('location')).toBe('https://example.invalid/mypage');
-  expect(admin.auth.admin.createUser).toHaveBeenCalledTimes(1);expect(store.delete).toHaveBeenCalledWith(LINE_SIGNUP_CONSENT_COOKIE);
- });
- test('consent cookie is cleared even when the callback is refused early',async()=>{
-  withConsent(undefined);await GET(request('?error=access_denied'));expect(store.delete).toHaveBeenCalledWith(LINE_SIGNUP_CONSENT_COOKIE);
+ test('consent cookie is cleared on success and when the callback is refused early',async()=>{
+  await run();expect(store.delete).toHaveBeenCalledWith(LINE_SIGNUP_CONSENT_COOKIE);
+  store.delete.mockClear();withConsent(undefined);await GET(request('?error=access_denied'));expect(store.delete).toHaveBeenCalledWith(LINE_SIGNUP_CONSENT_COOKIE);
  });
  test('existing verified LINE owner logs in without any consent cookie',async()=>{
   setup(true);withConsent(undefined);
   expect((await run()).headers.get('location')).toBe('https://example.invalid/mypage');
   expect(admin.auth.admin.createUser).not.toHaveBeenCalled();expect(session.auth.verifyOtp).toHaveBeenCalled();
  });
- test('existing trusted-marker account logs in without any consent cookie',async()=>{
-  withConsent(undefined);admin.rpc.mockImplementation((name:string)=>Promise.resolve({data:name==='find_trusted_line_auth_user'?actor:'linked',error:null}));
-  expect((await run()).headers.get('location')).toBe('https://example.invalid/mypage');expect(admin.auth.admin.createUser).not.toHaveBeenCalled();
- });
- test('identity needing reconfirmation still gets line_link_required (not the consent error)',async()=>{
+ test('identity needing reconfirmation still gets line_link_required',async()=>{
   withConsent(undefined);admin.rpc.mockImplementation((name:string)=>Promise.resolve({data:name==='find_trusted_line_auth_user'?null:true,error:null}));
   expect((await run()).headers.get('location')).toContain('/auth/login?error=line_link_required');
  });
