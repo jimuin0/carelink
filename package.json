@@ -98,7 +98,7 @@
     "jest-environment-jsdom": "^30.5.2",
     "minimatch": "file:tools/minimatch-v3-compat",
     "postcss": "^8.5.26",
-    "semver": "7.7.4",
+    "semver": "7.8.6",
     "tailwindcss": "^4.3.3",
     "typescript": "^5",
     "vite": "^8.3.5",
