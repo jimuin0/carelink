@@ -52,7 +52,7 @@ export function formatLineSupportDraftNotice(caseReference: string, draft: Omit<
 }
 
 /** 神原さんの Slack メンバーID（公開情報ではないが秘密値でもない）。通知のメンションに使う。 */
-export const LINE_SUPPORT_SLACK_MENTION = 'U06NYJ30RFF';
+export const LINE_SUPPORT_SLACK_MENTION = 'U0CL4J5LVSS';
 
 /** Slack notice when no AI draft could be produced. Fixed text only: never customer data or model output. */
 export function formatLineSupportFallbackNotice(caseReference: string, mentionUserId: string = LINE_SUPPORT_SLACK_MENTION): string {
