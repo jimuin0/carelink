@@ -6,6 +6,7 @@
     "node": ">=22.22.2"
   },
   "scripts": {
+    "predev": "node scripts/check-agent-rules.mjs",
     "dev": "next dev",
     "prebuild": "node scripts/generate-line-support-pricing.mjs",
     "build": "next build --webpack",
