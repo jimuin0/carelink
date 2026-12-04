@@ -10,6 +10,7 @@
 - CI課金制限だけで停止せず、ローカルで同等検証を行う。未実行CIを成功扱いしない。coverage branch100%を緩和しない。worktreeのnode_modulesを他checkoutへsymlinkしない。コミット前にsecret検査、配信後は実commit/healthを確認。
 - 再開の初回確認は対象・差分・manifest一致・進行中ジョブに限定する。一致時は保存済み検証を使い、資料整理を反復せずRESUMEの未完了へ進む。全体再検査は関連コード/環境の変更や失敗など理由がある場合のみ。
 - 会話で指定されたGOAL・終了条件と既存の許可を踏まえ、許可された独立作業が残る間は進捗報告後も続ける。認証や許可の待ちを含め、一部が保留でも依存しない作業は止めない。追加判断は未許可の操作や安全条件が不明な箇所に限る。過去の引継ぎ依頼と現行依頼は対象・時点を区別する。
+- 掲載申込に「書類は後から」（listing_verification_deferrals）を付けるのは、SOY-KUFU の店舗と本多耳鼻咽喉科医院だけ。新しい申込が SOY-KUFU なら、承認する前に管理画面 `/admin/registrations` の「書類は後からにする」を押す（承認メールの文面が変わるため必ず承認より先）。それ以外の店舗には付けず書類を必須にする（2026-11-04・11-06 本人決定）。
 - 通常作業中はAIへの指示・恒久運用ルールのファイルを独自に変更しない。変更案は対象・内容・理由・影響をまとめ、本人が指定したMD管理専用の場所で対象と内容を確認して依頼した場合に実施する。専用の場所を勝手に作成せず他チャットへ連絡しない。依頼された作業記録は恒久ルールと区別する。
 
 ## プロジェクト概要
@@ -387,10 +388,7 @@ next/image 経由で表示できるドメイン」になる。かつて未許可
 
 【経緯】public repo の GitHub Actions scheduled workflow は GitHub が有料/private を優先し大幅に間引く（実測で cron.yml 最大176分・health-monitor 最大283分の空白）。恒久解として `render.yaml`（Render Cron Jobs・当初は機能ごとに独立サービス16本。現在は統合 dispatcher（`scripts/cron-dispatch.mjs` の quarter-hour／hourly／calendar）3サービス＋`carelink-health-check` の計4サービス＝構成の正は `render.yaml` と `docs/render-cron-consolidation.md`・SSOTは `src/lib/cron-jobs.data.json`、`src/__tests__/render-yaml-drift.test.ts` がドリフト検知）へ移行した（PR#382）。移行期間中は GitHub Actions + pg_cron + Render の三重化だったが、2026年7月29日に神原が `select cron.unschedule(jobname) from cron.job where jobname like 'carelink-%';` を実行し【pg_cron を撤去済み（15ジョブ全て解除・戻り値 true を確認）】。
 
-【2026年8月12日時点の実態（GitHub API `GET /repos/jimuin0/carelink/actions/workflows` で確認）】
-- 実働しているのは【Render のみ】。根拠＝(a) pg_cron 撤去後も cron_logs が SSOT どおりの間隔で記録され続けている（webhook-retry 15分毎・cron-heartbeat 30分毎＝毎時07分/37分・flag-reviews 毎時）、(b) 下記のとおり GitHub Actions 側は無効化されていて発火し得ない。
-- 🔴 **`cron.yml` / `health-monitor.yml` / `deploy-watch.yml` は GitHub 上で `state: disabled_manually`＝発火しない**（無効化日時は workflow の `updated_at`：health-monitor と deploy-watch が 2026年7月25日、cron.yml が 2026年7月29日）。**ファイルが `.github/workflows/` に在ることを「保険が効いている」と読まないこと。** 3本とも Render 側に等価物があるため運用の穴は無い（2026年8月12日時点。現在は統合 dispatcher 3サービスが cron 全件を起動し、`carelink-health-check` が外形監視を担う）。再び保険として使いたい場合は、ファイルを足すのではなく GitHub の Actions 画面で **Enable workflow** する必要がある。
-- health-monitor.yml の Render 代替は `carelink-health-check`（`scripts/health-check.mjs`・5分毎）。
+【2026年8月12日時点の実態】（当時どのスケジューラが動いていたかの観測記録）は `docs/render-cron-consolidation.md` の末尾へ逐語で移した。
 
 【将来 GitHub Actions を撤去する場合の注意】`.github/workflows/cron.yml` を削除すると `src/__tests__/cron-jobs-drift.test.ts`（SSOT ↔ cron.yml の三重管理ドリフト検知）が丸ごと成立しなくなる。同テストの削除または render.yaml 基準への作り替えをセットで行うこと。ドリフト検知自体は `render-yaml-drift.test.ts` が引き継げる。
 
