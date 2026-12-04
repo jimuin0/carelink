@@ -118,3 +118,12 @@ from a retired service (for example `waitlist-notify` or `flag-reviews` on
 `carelink-webhook-retry`) has been read yet. The agent's in-app browser blocks every
 dashboard.render.com subresource (`ERR_BLOCKED_BY_CLIENT`) and no Render API key or Chrome
 extension was available, so this remains unverified rather than assumed.
+
+## CLAUDE.md から移した観測記録（2026-12-04・逐語）
+
+CLAUDE.md の行数を保つため、「cron の現状を確認する際の注意」の節にあった次の観測記録をここへ移した。
+
+【2026年8月12日時点の実態（GitHub API `GET /repos/jimuin0/carelink/actions/workflows` で確認）】
+- 実働しているのは【Render のみ】。根拠＝(a) pg_cron 撤去後も cron_logs が SSOT どおりの間隔で記録され続けている（webhook-retry 15分毎・cron-heartbeat 30分毎＝毎時07分/37分・flag-reviews 毎時）、(b) 下記のとおり GitHub Actions 側は無効化されていて発火し得ない。
+- 🔴 **`cron.yml` / `health-monitor.yml` / `deploy-watch.yml` は GitHub 上で `state: disabled_manually`＝発火しない**（無効化日時は workflow の `updated_at`：health-monitor と deploy-watch が 2026年7月25日、cron.yml が 2026年7月29日）。**ファイルが `.github/workflows/` に在ることを「保険が効いている」と読まないこと。** 3本とも Render 側に等価物があるため運用の穴は無い（2026年8月12日時点。現在は統合 dispatcher 3サービスが cron 全件を起動し、`carelink-health-check` が外形監視を担う）。再び保険として使いたい場合は、ファイルを足すのではなく GitHub の Actions 画面で **Enable workflow** する必要がある。
+- health-monitor.yml の Render 代替は `carelink-health-check`（`scripts/health-check.mjs`・5分毎）。
