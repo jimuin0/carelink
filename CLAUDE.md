@@ -1,6 +1,16 @@
 # CareLink
 
-> この文書には過去の環境・運用記録を含む。現行の作業対象と許可は会話・AGENTS.md・RESUME.mdを照合し、依存は package-lock.json、cron は src/lib/cron-jobs.data.json と docs/render-cron-consolidation.md を正とする。
+> この文書には過去の環境・運用記録を含む。現行の作業対象と許可は会話・本書・RESUME.mdを照合し、依存は package-lock.json、cron は src/lib/cron-jobs.data.json と docs/render-cron-consolidation.md を正とする。
+
+## 作業規則（Codex・Claude Code 共通。AGENTS.md はこのファイルへのリンク）
+
+- 最初に [RESUME.md](RESUME.md)、[HANDOFF_AUDIT.md](HANDOFF_AUDIT.md) を読む。このプロジェクト内のみ。他チャットへの連絡・サブエージェント委任・ChatGPT内蔵スケジュールは禁止。将来の自動再開を約束しない。
+- 元データを削除しない。秘密値、Cookie、個人情報をGit/ログへ入れない。本人操作・外部所有者対応・未回収証拠をコード修正完了と混同しない。本番通知/予約/店舗の試験、保留機能への着手、新規課金/公開/権限拡大は明示許可なしに行わない。
+- APIは既存withRoute、CSRF、getUserによる認証、最新会員の原子書込権限、監査/安全な例外捕捉を踏襲する。schema-snapshot.jsonで列/表を確認し、service-roleはサーバ信頼文脈限定。公開読取anonを書込に使わない。
+- CI課金制限だけで停止せず、ローカルで同等検証を行う。未実行CIを成功扱いしない。coverage branch100%を緩和しない。worktreeのnode_modulesを他checkoutへsymlinkしない。コミット前にsecret検査、配信後は実commit/healthを確認。
+- 再開の初回確認は対象・差分・manifest一致・進行中ジョブに限定する。一致時は保存済み検証を使い、資料整理を反復せずRESUMEの未完了へ進む。全体再検査は関連コード/環境の変更や失敗など理由がある場合のみ。
+- 会話で指定されたGOAL・終了条件と既存の許可を踏まえ、許可された独立作業が残る間は進捗報告後も続ける。認証や許可の待ちを含め、一部が保留でも依存しない作業は止めない。追加判断は未許可の操作や安全条件が不明な箇所に限る。過去の引継ぎ依頼と現行依頼は対象・時点を区別する。
+- 通常作業中はAIへの指示・恒久運用ルールのファイルを独自に変更しない。変更案は対象・内容・理由・影響をまとめ、本人が指定したMD管理専用の場所で対象と内容を確認して依頼した場合に実施する。専用の場所を勝手に作成せず他チャットへ連絡しない。依頼された作業記録は恒久ルールと区別する。
 
 ## プロジェクト概要
 医療・福祉・美容 施設向けの【予約管理・集客・採用】を統合したマルチテナント SaaS（旧 LP から予約管理プラットフォームへ移行済み）。施設オーナーが予約枠・メニュー・スタッフ・クーポンを管理し、来院者は施設検索・予約・問診・レビューを行う。決済は PAY.JP（2026年11月14日 本人決定で Stripe から移行）、メッセージングは LINE / LIFF、メールは Resend を使う。
@@ -685,22 +695,13 @@ reorder_coupons, reorder_facility_menus, reorder_facility_photos,
 set_review_pickup_atomic, update_admin_booking_atomic
 ```
 
-**結論**: 2026年8月3日時点で「本番にだけ在る」としていた前提が誤りだった。実際には
-**既に本番から削除済み**（いつ・誰が消したかは不明）で、残っていたのは repo 側の
-古い記載（本節および `src/lib/schema-fingerprint.expected.json` 等）だけだった。
-migration にも定義が無い点は当時の記載どおり（＝そもそも migration-less な残存だった）。
-DROP・台帳登録・migration 取り込みのいずれのアクションも不要（対象が本番に無いため）。
-以後 cron の `driftExtra` にこの 11 本が現れることは無い想定。もし今後これらの名前で
-`driftExtra` が再び鳴ったら、それは「本番へ何者かが再作成した」新規事象であり、
-本節の解決済み扱いを再度見直すこと。
+**結論**: 2026年8月3日時点で「本番にだけ在る」としていた前提が誤りだった。実際には**既に本番から削除済み**（いつ・誰が消したかは不明）で、残っていたのは repo 側の古い記載（本節および `src/lib/schema-fingerprint.expected.json` 等）だけだった。migration にも定義が無い（＝そもそも migration-less な残存だった）。DROP・台帳登録・migration 取り込みのいずれも不要。もし今後これらの名前で `driftExtra` が再び鳴ったら、それは「本番へ何者かが再作成した」新規事象であり、本節の解決済み扱いを再度見直すこと。
 
-⚠️ **追記（2026年11月）**: このうち `get_user_points_balance` は、その後 migration
-`20261011051400_user_points_balance_read.sql` で**新たに定義し直され**、`src/lib/points-balance.ts` が RPC として呼んでいる。
-上の「本番に不在」は 2026年8月11日時点の記録であり、現在この関数は migration 管理下で存在するのが正しい状態。
+⚠️ **追記（2026年11月）**: このうち `get_user_points_balance` は、その後 migration `20261011051400_user_points_balance_read.sql` で**新たに定義し直され**、`src/lib/points-balance.ts` が RPC として呼んでいる。上の「本番に不在」は 2026年8月11日時点の記録であり、現在この関数は migration 管理下で存在するのが正しい状態。
 
 <!-- BEGIN:nextjs-agent-rules -->
 
-# This is NOT the Next.js you know
+## This is NOT the Next.js you know
 
 This version has breaking changes — APIs, conventions, and file structure may all differ from your training data. Read the relevant guide in `node_modules/next/dist/docs/` (resolved from this file's directory; in monorepos the `next` package may not be visible from the repo root) before writing any code. Heed deprecation notices.
 
@@ -715,7 +716,6 @@ This block is written and re-added by `next dev` — verify at `node_modules/nex
 `Dockerfile.vercel` はビルド・配信とも公式Node.js 24.22.1のdigestに固定し、standaloneを非root・PORT3000で実行する。CIと同じ `npm run build`（Webpack）を維持する。Vercel Container Runtimeのbuild ARG引き渡し不具合を回避するため、ビルド段だけ同一プロジェクトの `node24-public-config` イメージをdigest固定で使う。このベースにはNode本体と既存のブラウザ向け公開設定だけが入り、アプリコード・service-role・メール・決済・通知等の秘密値は入れない。アプリのソースは毎回COPYして再ビルドするため、Gitのコード更新が古いイメージで配信される構成ではない。
 
 公開設定を変更するときは、対象を `vercel project inspect carelink --scope jimuin --non-interactive` で確認し、Dockerを同プロジェクトのVCRへログインさせたうえで、`vercel env run -e production --project carelink --scope jimuin -- node scripts/build-runtime-config-base.mjs vcr.vercel.com/jimuin/carelink/node24-public-config:<新しい版>` を実行する。出力されたimmutable digestをDockerfileのビルド段へ反映し、再検証・再デプロイする。ヘルパーは公開設定の許可リストとanon/publishable鍵の検査を行い、値をログへ出さない。`node --test scripts/build-runtime-config-base.test.mjs` で秘密値の除外・権限の強い鍵の拒否・送信先制限を確認する。Dockerのローカル検証では `BUILD_SUPABASE_URL` / `BUILD_SUPABASE_ANON_KEY` に使い捨てDBの公開設定だけを渡せる。サーバー秘密値は既存のVercel実行時設定を使う。
-
 
 ### 運営メール画面（2026-10-26）
 
