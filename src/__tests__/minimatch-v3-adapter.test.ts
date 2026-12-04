@@ -23,7 +23,7 @@ const knownPartialDifferences = [
 ];
 
 describe('ESLint minimatch 3 adapter', () => {
-  it('serves every minimatch 3 consumer, and nothing else installs a minimatch below 11.0.1', () => {
+  it('serves every minimatch 3 consumer, and nothing else installs a minimatch below 11.0.10', () => {
     const consumers = ['eslint', '@eslint/config-array', '@eslint/eslintrc',
       ...['eslint-plugin-import', 'eslint-plugin-jsx-a11y', 'eslint-plugin-react'].map((name) => `eslint-config-next/node_modules/${name}`)]
       .map((name) => path.join(project, 'node_modules', name));
@@ -41,7 +41,7 @@ describe('ESLint minimatch 3 adapter', () => {
         expect([key, entry.resolved]).toEqual(['node_modules/minimatch', 'tools/minimatch-v3-compat']);
       } else {
         const [major, minor, patch] = String(entry.version).split('.').map(Number);
-        expect([key, major > 11 || (major === 11 && (minor > 0 || patch >= 1))]).toEqual([key, true]);
+        expect([key, major > 11 || (major === 11 && (minor > 0 || patch >= 10))]).toEqual([key, true]);
       }
     }
   });
@@ -70,7 +70,7 @@ describe('ESLint minimatch 3 adapter', () => {
   it('keeps the minimatch 3 call shape on patched minimatch 11 and fails loudly for makeRe', () => {
     const minimatch = require(adapter);
     const v11 = require(require.resolve('minimatch-v11', { paths: [path.dirname(adapter)] }));
-    expect(require(require.resolve('minimatch-v11/package.json', { paths: [path.dirname(adapter)] })).version).toBe('11.0.3');
+    expect(require(require.resolve('minimatch-v11/package.json', { paths: [path.dirname(adapter)] })).version).toBe('11.0.10');
     expect(typeof minimatch).toBe('function');
     for (const name of ['Minimatch', 'GLOBSTAR', 'sep', 'filter', 'match', 'braceExpand', 'defaults', 'escape', 'unescape'])
       expect([name, minimatch[name]]).toEqual([name, v11.minimatch[name]]);
