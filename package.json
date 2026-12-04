@@ -37,7 +37,7 @@
     "deploy:cloudflare": "node tools/cloudflare/deploy-production.mjs"
   },
   "dependencies": {
-    "@anthropic-ai/sdk": "^0.100.1",
+    "@anthropic-ai/sdk": "^1.15.0",
     "@fontsource-variable/noto-sans-jp": "5.3.0",
     "@fontsource-variable/noto-serif-jp": "5.3.0",
     "@hookform/resolvers": "^5.7.1",
