@@ -20,7 +20,7 @@ jest.mock('../slack', () => {
   return { ...actual, postToSlackWithThreadGrouping: jest.fn(actual.postToSlackWithThreadGrouping) };
 });
 
-import { postAlert, alertError, alertWarning, alertCaughtError, alertDeliveryFailures, safeErrorCode } from '../alert';
+import { postAlert, alertError, alertWarning, alertCaughtError, alertDeliveryFailures, safeErrorCode, DiagnosedError } from '../alert';
 import * as slack from '../slack';
 
 describe('alert', () => {
@@ -316,27 +316,27 @@ describe('alert', () => {
   });
 
   test('固定の大文字定数メッセージ・安全な code / digest / name は通知に載せる（2026-12-05 /search 500）', async () => {
-    const err = Object.assign(new Error('SEARCH_RESULTS_UNAVAILABLE'), { code: '57014', digest: '1234567890' });
+    const err = new DiagnosedError('SEARCH_RESULTS_UNAVAILABLE', '57014');
     alertCaughtError('onRequestError', err, '/search?keyword=SAMPLEPATIENT#x');
     await new Promise((r) => setTimeout(r, 50));
     const text = String(JSON.parse((mockFetch.mock.calls[0]![1] as RequestInit).body as string).text);
     expect(text).toContain('[onRequestError] SEARCH_RESULTS_UNAVAILABLE');
     expect(text).toContain('57014');
-    expect(text).toContain('1234567890');
-    expect(text).toContain('Error');
+    expect(text).toContain('DiagnosedError');
     expect(text).toContain('/search');
     expect(text).not.toContain('SAMPLEPATIENT');
   });
 
   test('利用者入力を含み得る code / digest / name は載せない', async () => {
-    const err = Object.assign(new Error('SAMPLEPATIENT'), { code: 'SAMPLEPATIENT', digest: 'abcdef' });
+    const err = Object.assign(new Error('SAMPLEPATIENT'), { code: 'ABCDE', digest: '1234567890' });
     err.name = 'PatientName';
     alertCaughtError('t', err);
     alertCaughtError('t2', { code: 42, digest: null });
     await new Promise((r) => setTimeout(r, 50));
     const text = mockFetch.mock.calls.map((c) => String(JSON.parse((c[1] as RequestInit).body as string).text)).join('\n');
     expect(text).not.toContain('SAMPLEPATIENT');
-    expect(text).not.toContain('abcdef');
+    expect(text).not.toContain('ABCDE');
+    expect(text).not.toContain('1234567890');
     expect(text).not.toContain('PatientName');
   });
 
@@ -345,6 +345,7 @@ describe('alert', () => {
     expect(safeErrorCode('PGRST301')).toBe('PGRST301');
     expect(safeErrorCode('abc123')).toBeNull();
     expect(safeErrorCode('SAMPLEPATIENT')).toBeNull();
+    expect(new DiagnosedError('SEARCH_RESULTS_UNAVAILABLE', 'x y').sqlCode).toBeNull();
     expect(safeErrorCode(1)).toBeNull();
   });
 

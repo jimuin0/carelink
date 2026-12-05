@@ -31,3 +31,24 @@ tokens used
 - CL-01: alertCaughtError の route をパスのみに（クエリ・フラグメント除去）
 - CL-02: 固定メッセージは明示の許可リスト、code は SQLSTATE/PGRSTnnn のみ、digest は数字のみ、name は標準例外名のみ
 - CL-03: CLAUDE.md は AI 向け指示のため本作業では変更せず、本人へ変更案として報告
+
+## Claude経由のCodex判定（2026-12-06 再検査・対象 900cc315）
+
+```
+**独立再検査の判定は不合格です。** CL-01 は解消しました。CL-02 は、共通アラートが任意の例外から `code` と `digest` を取り出し、文字列の形式だけで Slack への掲載を許す経路が残っています。
+
+- **判定対象 SHA** `900cc315d70f388f666dc355ce8b98242bc7b985`
+- **比較元** `origin/main`（`be937ba8fb52044b59733bae68568b6178a94ff8`）
+- **確認範囲** CL-01・CL-02 の修正、検索ページと例外通知の回帰、スキーマ差分判定と cron ハンドラの回帰、shadow 生成差分の静的確認
+
+| 指摘 | 再検査結果 |
+|---|---|
+| CL-01 | **解消。** `/search` の通知では `?` または `#` 以降が除去されます。検索語がモックの Slack 本文に含まれないことを確認しました。 [alert.ts](/Users/kam/Projects/carelink/worktrees/drift-search-20261205/src/lib/alert.ts:212) |
+| CL-02 | **未解消（中）。** メッセージと例外名には明示的な許可リストが入りました。一方、たとえば任意の例外に `code: 'ABCDE'` や `digest: '1234567890'` が付くと、その値は正規表現を通って通知本文に入ります。追加テストも任意の数値文字列を `digest` として掲載することを期待しています。検索処理など取得元を確認できる箇所から、通知用の診断情報を明示的に渡す構成が必要です。 [alert.ts](/Users/kam/Projects/carelink/worktrees/drift-search-20261205/src/lib/alert.ts:59) · [alert.test.ts](/Users/kam/Projects/carelink/worktrees/drift-search-20261205/src/lib/__tests__/alert.test.ts:318) |
+| CL-03 | **本人判断に委ねた文書事項。** `CLAUDE.md` の記述差は残っています。今回の不合格理由は CL-02 です。 [引継ぎ記録](/Users/kam/Projects/carelink/worktrees/drift-search-20261205/docs/ai-handoffs/schema-drift-search-500-20261205.md) |
+
+Jest はディスクキャッシュへの保存を無効化して実行し、**6 スイート・127 テストが通過**しました。`alert.ts` の分岐カバレッジは **100%** です。全体 CI、実 DB でのフィンガープリント再生成、実 Slack 送信は未実施です。検査前後で HEAD は指定 SHA と一致し、作業ツリーはクリーンでした。
+```
+
+## 対応（CL-02 再）
+- 汎用の code/digest 取り出しを廃止。取得元を確かめた DiagnosedError（固定ラベル＋SQLSTATE/PGRST のみ）だけを通知に載せる

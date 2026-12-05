@@ -1,5 +1,5 @@
 import { Suspense } from 'react';
-import { safeErrorCode } from '@/lib/alert';
+import { DiagnosedError } from '@/lib/alert';
 import { firstSearchParams } from '@/lib/search-params';
 import Link from '@/components/BrowseLink';
 import type { Metadata } from 'next';
@@ -90,9 +90,9 @@ export default async function SearchPage(props: Props) {
   if (error) {
     // 2026-12-05: 原因の DB エラーコードがどこにも残らず、本番 500 を追えなかった。
     // PostgREST/PostgreSQL のコード（例 57014・PGRST301）だけを安全な識別子として残す。
-    const code = safeErrorCode((error as { code?: unknown } | null)?.code);
-    console.error('[search] searchFacilities failed', { code });
-    throw Object.assign(new Error('SEARCH_RESULTS_UNAVAILABLE'), { code });
+    const diagnosed = new DiagnosedError('SEARCH_RESULTS_UNAVAILABLE', (error as { code?: unknown } | null)?.code);
+    console.error('[search] searchFacilities failed', { code: diagnosed.sqlCode });
+    throw diagnosed;
   }
   const totalPages = Math.ceil(total / perPage);
 
