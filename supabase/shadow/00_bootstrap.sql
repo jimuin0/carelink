@@ -3,9 +3,16 @@
 -- ここに業務テーブルを 1 つも作らないこと（作ると期待スキーマが汚染され、
 -- 本番との diff が「migration の内容」ではなくなる）。
 
-CREATE EXTENSION IF NOT EXISTS pgcrypto;
-CREATE EXTENSION IF NOT EXISTS "uuid-ossp";
-CREATE EXTENSION IF NOT EXISTS postgis;
+-- 本番（Supabase）は拡張を extensions スキーマに置き、search_path に extensions を含める。
+-- public に置くと列型が public.geography と出て、本番の extensions.geography と
+-- 食い違い「本番に無い定義」を誤報する（2026-12-05）。
+CREATE SCHEMA IF NOT EXISTS extensions;
+CREATE EXTENSION IF NOT EXISTS pgcrypto WITH SCHEMA extensions;
+CREATE EXTENSION IF NOT EXISTS "uuid-ossp" WITH SCHEMA extensions;
+CREATE EXTENSION IF NOT EXISTS postgis WITH SCHEMA extensions;
+-- 以降の各 migration セッションの search_path は gen-schema-fingerprint.sh が
+-- ALTER DATABASE で "$user", public, extensions に揃える（本番と同じ）。
+SET search_path = "$user", public, extensions;
 
 DO $$
 BEGIN
