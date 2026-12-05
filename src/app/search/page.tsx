@@ -1,4 +1,5 @@
 import { Suspense } from 'react';
+import { safeErrorCode } from '@/lib/alert';
 import { firstSearchParams } from '@/lib/search-params';
 import Link from '@/components/BrowseLink';
 import type { Metadata } from 'next';
@@ -86,7 +87,13 @@ export default async function SearchPage(props: Props) {
   const { facilities, total, perPage, error } = await searchFacilities(params);
   // A failed read (including partial data) is not an empty search. Use the
   // existing search error boundary, without exposing database response details.
-  if (error) throw new Error('SEARCH_RESULTS_UNAVAILABLE');
+  if (error) {
+    // 2026-12-05: 原因の DB エラーコードがどこにも残らず、本番 500 を追えなかった。
+    // PostgREST/PostgreSQL のコード（例 57014・PGRST301）だけを安全な識別子として残す。
+    const code = safeErrorCode((error as { code?: unknown } | null)?.code);
+    console.error('[search] searchFacilities failed', { code });
+    throw Object.assign(new Error('SEARCH_RESULTS_UNAVAILABLE'), { code });
+  }
   const totalPages = Math.ceil(total / perPage);
 
   // Build base URL for pagination

@@ -55,7 +55,7 @@ export function parseColumns(lines) {
  * 型の忠実さが要るのは【調査 SQL が比較・結合に使う列】であって、これらの列ではない
  * （geography/geometry を診断 SQL で比較することはない）。落としたことは SQL コメントで見えるようにする。
  */
-const EXTENSION_TYPE_RE = /^public\.(geography|geometry)\b/;
+const EXTENSION_TYPE_RE = /^(?:public|extensions)\.(geography|geometry)\b/;
 
 /** テーブル1本ぶんの CREATE TABLE 文。 */
 export function buildCreateTable(table, columns) {

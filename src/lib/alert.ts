@@ -52,8 +52,22 @@ export function redactAlertText(value: string): string {
     );
 }
 
+/**
+ * 例外の code / Next.js の digest のうち、利用者入力を含み得ない形のものだけを返す。
+ * （PostgreSQL SQLSTATE・PGRSTnnn・内部の大文字定数・digest の数字/16進）。
+ * Slack とログから Vercel の該当リクエストへたどるための識別子（2026-12-05）。
+ */
+export function safeErrorCode(value: unknown): string | null {
+  if (typeof value !== 'string') return null;
+  return /^(?:[0-9A-Z]{5}|PGRST\d{3}|[A-Z][A-Z0-9_]{2,63}|[0-9a-f]{1,64}|\d{1,20})$/.test(value) ? value : null;
+}
+
+/** 内部で投げる固定の大文字定数メッセージ（例 SEARCH_RESULTS_UNAVAILABLE）は利用者入力を含まないので通す。 */
+const FIXED_ERROR_MESSAGE = /^[A-Z][A-Z0-9_]{2,63}$/;
+
 /** 捕捉例外は利用者入力や上流応答を含み得るため、本文をSlackへ転記しない。 */
 function summarizeCaughtError(value: string): string {
+  if (FIXED_ERROR_MESSAGE.test(value)) return value;
   const summary = summarizeDependencyError(value);
   if (summary === 'Supabase 接続障害（Cloudflare 522）' || summary === '依存サービスが HTML エラーページを返しました') {
     return summary;
@@ -194,7 +208,12 @@ export function alertCaughtError(tag: string, error: unknown, route?: string | n
     status,
     commit_sha: (process.env.VERCEL_GIT_COMMIT_SHA ?? '').slice(0, 7) || null,
     env: process.env.VERCEL_ENV ?? process.env.NODE_ENV ?? null,
-    extra: { stack: null },
+    extra: {
+      stack: null,
+      error_name: error instanceof Error && /^[A-Za-z]{1,40}$/.test(error.name) ? error.name : null,
+      error_code: error && typeof error === 'object' ? safeErrorCode((error as { code?: unknown }).code) : null,
+      digest: error && typeof error === 'object' ? safeErrorCode((error as { digest?: unknown }).digest) : null,
+    },
   });
 }
 
