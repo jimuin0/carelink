@@ -52,3 +52,22 @@ Jest はディスクキャッシュへの保存を無効化して実行し、**6
 
 ## 対応（CL-02 再）
 - 汎用の code/digest 取り出しを廃止。取得元を確かめた DiagnosedError（固定ラベル＋SQLSTATE/PGRST のみ）だけを通知に載せる
+
+## Claude経由のCodex判定（2026-12-06 再々検査・対象 bc78c214）
+
+```
+**総合判定は保留です。** CL-01・CL-02は、コードと関連Jestの範囲で解消を確認しました。スキーマ差分は静的に整合しています。PostgreSQL 17での再生成とコミット済みフィンガープリントの一致は未確認です。
+
+- **判定対象** `bc78c2142774c0e18941d0e5416205813c2aabd3`（`fix/schema-drift-shadow-and-search-500`）
+- **比較元** `origin/main`（`be937ba8fb52044b59733bae68568b6178a94ff8`）
+- **CL-02 解消。** `/search` は `searchFacilities` が返したDBエラーから診断コードを渡します。Slack通知にコードを載せる経路は `DiagnosedError` に限定され、汎用例外の `code` や `digest` が従来の形式に合っていても通知に出ないことを確認しました。[検索ページ](/Users/kam/Projects/carelink/worktrees/drift-search-20261205/src/app/search/page.tsx:87) · [通知処理](/Users/kam/Projects/carelink/worktrees/drift-search-20261205/src/lib/alert.ts:219)
+- **CL-01 解消を維持。** 通知のルートからクエリとフラグメントが除かれ、合成検索語がモックのSlack本文に出ないことを確認しました。検索失敗時のエラー処理と、正常に0件だった場合の表示も回帰テストを通過しました。
+- **スキーマ差分。** 番号なしのまとめSQLを除外すると、番号付きマイグレーションで削除済みの2ポリシーが再作成されなくなります。`location` の型修飾を `extensions.geography` に変更した点も、shadowのPostGIS配置およびスタブ生成処理と整合しています。[生成スクリプト](/Users/kam/Projects/carelink/worktrees/drift-search-20261205/scripts/gen-schema-fingerprint.sh:50)
+- **CL-03 本人判断。** AI指示ファイルの記述差は残っています。
+
+Jestはキャッシュの書き込みを実行時に無効化し、**7スイート・139テストが通過**しました。`alert.ts` の分岐カバレッジは **100%（101/101）** です。検査前後でHEADは指定SHAと一致し、作業ツリーはクリーンでした。指定の制約に従い、実DBでの再生成、ブラウザ受入、実Slack送信、全体CIは未実施です。
+```
+
+## Claude の自己検証（bc78c214）
+- PostgreSQL 17.5（postgis/postgis:17-3.5・amd64）の使い捨て DB で scripts/gen-schema-fingerprint.sh --check：fingerprint matches 3970 records / migration replay 413
+- ローカルCI：lint・tsc・test:coverage:ci 921 suites / 19843 tests 合格、branches 100%（15658/15658）
