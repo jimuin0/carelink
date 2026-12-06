@@ -109,17 +109,27 @@ function e2eInvocations(workflow: string): string[] {
   const envAt = raw.findIndex((line, i) => i > runAt && /^ {8}\S/.test(line));
   if (runAt < 0) return [];
   const commands = raw.slice(runAt + 1, envAt < 0 ? undefined : envAt).filter(line => line.trim() && !line.trim().startsWith('#'));
-  if (!/^\s*docker run /.test(commands[0] ?? '') || commands[commands.length - 1] !== '            node scripts/run-ci-e2e.mjs') return [];
-  const executed = raw.filter((line, i) => {
-    if (line !== '            node scripts/run-ci-e2e.mjs' || raw[i - 1] !== '            "$PLAYWRIGHT_IMAGE" \\') return false;
-    for (let j = i - 1; j >= 0; j -= 1) {
-      if (!/^\s*[^#\s][^#]* \\$/.test(raw[j])) return false;
-      if (/^\s*docker run /.test(raw[j])) return true;
-    }
-    return false;
-  });
-  return executed;
+  // Pin the whole command line by line. Any change to its flags (e.g. `--detach`, which would
+  // let the step finish before the tests do) must be a deliberate edit of this expectation.
+  if (commands.length !== E2E_DOCKER_RUN.length || commands.some((line, i) => line !== E2E_DOCKER_RUN[i])) return [];
+  return [commands[commands.length - 1]];
 }
+
+const E2E_DOCKER_RUN = [
+  '          docker run --rm --network host --ipc host \\',
+  '            --user "$(id -u):$(id -g)" \\',
+  '            --group-add "$(stat -c %g /var/run/docker.sock)" \\',
+  '            -v /var/run/docker.sock:/var/run/docker.sock \\',
+  '            -v "$(command -v docker):/usr/local/bin/docker:ro" \\',
+  '            -e HOME=/tmp \\',
+  '            -e CI -e GITHUB_ACTIONS -e RUNNER_TEMP \\',
+  '            -e SALON_REGISTRATION_V2_ENABLED -e SKIP_ENV_VALIDATION -e PLAYWRIGHT_BASE_URL \\',
+  '            -e NEXT_PUBLIC_SUPABASE_URL -e NEXT_PUBLIC_SUPABASE_ANON_KEY -e SUPABASE_SERVICE_ROLE_KEY \\',
+  '            -v "$GITHUB_WORKSPACE:$GITHUB_WORKSPACE" -v "$RUNNER_TEMP:$RUNNER_TEMP" \\',
+  '            -w "$GITHUB_WORKSPACE" \\',
+  '            "$PLAYWRIGHT_IMAGE" \\',
+  '            node scripts/run-ci-e2e.mjs',
+];
 
 test('E2E invocation guard rejects commented, broken, echoed or disabled container runs', () => {
   const workflow = readFileSync(join(process.cwd(), '.github/workflows/ci.yml'), 'utf8');
@@ -135,6 +145,7 @@ test('E2E invocation guard rejects commented, broken, echoed or disabled contain
     ['      - name: Production Build and HTTPS E2E Tests\n', '      - name: Production Build and HTTPS E2E Tests\n        if: ${{ false }}\n'],
     ['  e2e-test:\n', '  e2e-test:\n    if: ${{ false }}\n'],
     ['          docker run --rm', '          exit 0\n          docker run --rm'],
+    ['          docker run --rm --network host', '          docker run --rm --detach --network host'],
     ['            node scripts/run-ci-e2e.mjs\n', '            node scripts/run-ci-e2e.mjs\n          exit 1\n'],
     ['      - name: Start Supabase (fresh-apply gate)\n', '      - name: Start Supabase (fresh-apply gate)\n        if: ${{ false }}\n'],
   ];
