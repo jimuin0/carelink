@@ -112,6 +112,10 @@ function e2eInvocations(workflow: string): string[] {
   // Pin the whole command line by line. Any change to its flags (e.g. `--detach`, which would
   // let the step finish before the tests do) must be a deliberate edit of this expectation.
   if (commands.length !== E2E_DOCKER_RUN.length || commands.some((line, i) => line !== E2E_DOCKER_RUN[i])) return [];
+  // The pinned lines must also be contiguous in the raw block: a comment line inside the
+  // continued command ends it early in bash, even though it is filtered out above.
+  const startAt = raw.indexOf(E2E_DOCKER_RUN[0]);
+  if (startAt < 0 || E2E_DOCKER_RUN.some((line, i) => raw[startAt + i] !== line)) return [];
   return [commands[commands.length - 1]];
 }
 
@@ -146,6 +150,7 @@ test('E2E invocation guard rejects commented, broken, echoed or disabled contain
     ['  e2e-test:\n', '  e2e-test:\n    if: ${{ false }}\n'],
     ['          docker run --rm', '          exit 0\n          docker run --rm'],
     ['          docker run --rm --network host', '          docker run --rm --detach --network host'],
+    ['            -e HOME=/tmp \\', '            # Home directory for the runner user\n            -e HOME=/tmp \\'],
     ['            node scripts/run-ci-e2e.mjs\n', '            node scripts/run-ci-e2e.mjs\n          exit 1\n'],
     ['      - name: Start Supabase (fresh-apply gate)\n', '      - name: Start Supabase (fresh-apply gate)\n        if: ${{ false }}\n'],
   ];
