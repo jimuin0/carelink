@@ -52,8 +52,37 @@ export function redactAlertText(value: string): string {
     );
 }
 
+/**
+ * 例外の code のうち PostgreSQL の SQLSTATE（5文字）と PostgREST の PGRSTnnn だけを返す。
+ * 本番 500 から原因の種類をたどるための識別子（2026-12-05 /search）。
+ */
+export function safeErrorCode(value: unknown): string | null {
+  if (typeof value !== 'string') return null;
+  return /^(?:[0-9A-Z]{5}|PGRST\d{3})$/.test(value) ? value : null;
+}
+
+/**
+ * 呼び出し側が「取得元を確かめた」診断情報だけを通知に載せるための例外。
+ * 任意の例外の code / digest は形が安全そうでも載せない（Codex CL-02）。
+ * label は SAFE_FIXED_MESSAGES に載ったものだけ、sqlCode は DB 応答の SQLSTATE / PGRSTnnn だけ。
+ */
+export class DiagnosedError extends Error {
+  readonly sqlCode: string | null;
+  constructor(label: 'SEARCH_RESULTS_UNAVAILABLE', sqlCode: unknown) {
+    super(label);
+    this.name = 'DiagnosedError';
+    this.sqlCode = safeErrorCode(sqlCode);
+  }
+}
+
+const SAFE_ERROR_NAMES = new Set(['DiagnosedError', 'Error', 'TypeError', 'RangeError', 'ReferenceError', 'SyntaxError', 'AbortError', 'TimeoutError']);
+
+/** 内部で投げる固定メッセージのうち、通知に載せてよいと明示したものだけ（形では判定しない）。 */
+const SAFE_FIXED_MESSAGES = new Set(['SEARCH_RESULTS_UNAVAILABLE']);
+
 /** 捕捉例外は利用者入力や上流応答を含み得るため、本文をSlackへ転記しない。 */
 function summarizeCaughtError(value: string): string {
+  if (SAFE_FIXED_MESSAGES.has(value)) return value;
   const summary = summarizeDependencyError(value);
   if (summary === 'Supabase 接続障害（Cloudflare 522）' || summary === '依存サービスが HTML エラーページを返しました') {
     return summary;
@@ -190,11 +219,16 @@ export function alertCaughtError(tag: string, error: unknown, route?: string | n
   // 固定カテゴリへ落とし、Slackを安全な運用窓に保つ。詳細はアクセス制御されたVercelログで確認する。
   const message = summarizeCaughtError(rawMessage);
   alertError(`[${redactAlertText(tag)}] ${message}`, {
-    route: route ?? null,
+    // 検索語などの利用者入力が URL のクエリに入るため、パスだけを載せる。
+    route: route ? route.split(/[?#]/)[0] : null,
     status,
     commit_sha: (process.env.VERCEL_GIT_COMMIT_SHA ?? '').slice(0, 7) || null,
     env: process.env.VERCEL_ENV ?? process.env.NODE_ENV ?? null,
-    extra: { stack: null },
+    extra: {
+      stack: null,
+      error_name: error instanceof Error && SAFE_ERROR_NAMES.has(error.name) ? error.name : null,
+      error_code: error instanceof DiagnosedError ? error.sqlCode : null,
+    },
   });
 }
 
