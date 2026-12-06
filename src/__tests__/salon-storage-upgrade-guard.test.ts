@@ -76,7 +76,13 @@ test('forward signed-upload cutover is replayed once by supabase start without t
   const e2e = workflow.indexOf('- name: Production Build and HTTPS E2E Tests');
   const nextStep = workflow.indexOf('\n      - name:', e2e + 1);
   const e2eStep = workflow.slice(e2e, nextStep < 0 ? undefined : nextStep);
-  const executed = e2eStep.split('\n').filter(line => !line.trim().startsWith('#') && line.includes('node scripts/run-ci-e2e.mjs'));
+  // The container runs `bash -c '<cmd> && <cmd> ...'`; one of those commands must be exactly
+  // the E2E script, so echoing or quoting the text cannot satisfy the check.
+  const executed = e2eStep.split('\n')
+    .filter(line => !line.trim().startsWith('#'))
+    .flatMap(line => [...line.matchAll(/bash -c '([^']*)'/g)].map(m => m[1]))
+    .flatMap(script => script.split('&&').map(command => command.trim()))
+    .filter(command => command === 'node scripts/run-ci-e2e.mjs');
   expect(start).toBeGreaterThanOrEqual(0);
   expect(e2e).toBeGreaterThan(start);
   expect(executed).toHaveLength(1);
