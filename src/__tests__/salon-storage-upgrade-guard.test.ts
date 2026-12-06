@@ -71,22 +71,8 @@ test('forward signed-upload cutover is replayed once by supabase start without t
   // The start step retries across image registries (2026-10-23), so it is a multi-line run
   // that invokes `supabase start`; it must still come before the E2E run.
   const start = workflow.indexOf('name: Start Supabase (fresh-apply gate)');
-  // E2E runs inside the Playwright container (2026-12-06). Require the E2E step itself to
-  // execute the script on a non-comment line, so a commented-out invocation cannot pass.
   const e2e = workflow.indexOf('- name: Production Build and HTTPS E2E Tests');
-  const nextStep = workflow.indexOf('\n      - name:', e2e + 1);
-  const e2eStep = workflow.slice(e2e, nextStep < 0 ? undefined : nextStep);
-  // The container is given the script directly as its command (no shell), so the
-  // `docker run` in this step must end with exactly these two lines.
-  const lines = e2eStep.split('\n').map(line => line.trim()).filter(line => line && !line.startsWith('#'));
-  // ...and those lines must be the tail of one continued `docker run` command: every line
-  // from `docker run` down to the image ends with a line continuation.
-  const executed = lines.filter((line, i) => {
-    if (line !== 'node scripts/run-ci-e2e.mjs' || lines[i - 1] !== '"$PLAYWRIGHT_IMAGE" \\') return false;
-    let j = i - 1;
-    while (j >= 0 && lines[j].endsWith(' \\') && !lines[j].startsWith('docker run ')) j -= 1;
-    return j >= 0 && lines[j].startsWith('docker run ') && lines[j].endsWith(' \\');
-  });
+  const executed = e2eInvocations(workflow);
   expect(start).toBeGreaterThanOrEqual(0);
   expect(e2e).toBeGreaterThan(start);
   expect(executed).toHaveLength(1);
@@ -94,4 +80,43 @@ test('forward signed-upload cutover is replayed once by supabase start without t
   expect(workflow).not.toContain('Apply deferred signed-upload cutover');
   expect(workflow).not.toContain('< supabase/deferred-migrations/20260927000001_salon_signed_upload_cutover.sql');
   expect(workflow).not.toContain('supabase db query --linked');
+});
+
+// E2E runs inside the Playwright container (2026-12-06). Returns the lines that really run
+// the E2E script as the container command of one continued `docker run`.
+function e2eInvocations(workflow: string): string[] {
+  const e2e = workflow.indexOf('- name: Production Build and HTTPS E2E Tests');
+  const nextStep = workflow.indexOf('\n      - name:', e2e + 1);
+  const e2eStep = workflow.slice(e2e, nextStep < 0 ? undefined : nextStep);
+  // The container is given the script directly as its command (no shell). Check the raw
+  // lines (no trimming, no comment removal): from `docker run` to the script, every line
+  // must be a non-comment line ending in exactly ` \\` (nothing after the backslash), so a
+  // commented or broken continuation, an echo, or a disabled `docker run` cannot pass.
+  const raw = e2eStep.split('\n');
+  const executed = raw.filter((line, i) => {
+    if (line !== '            node scripts/run-ci-e2e.mjs' || raw[i - 1] !== '            "$PLAYWRIGHT_IMAGE" \\') return false;
+    for (let j = i - 1; j >= 0; j -= 1) {
+      if (!/^\s*[^#\s].* \\$/.test(raw[j])) return false;
+      if (/^\s*docker run /.test(raw[j])) return true;
+    }
+    return false;
+  });
+  return executed;
+}
+
+test('E2E invocation guard rejects commented, broken, echoed or disabled container runs', () => {
+  const workflow = readFileSync(join(process.cwd(), '.github/workflows/ci.yml'), 'utf8');
+  expect(e2eInvocations(workflow)).toHaveLength(1);
+  const mutations: Array<[string, string]> = [
+    ['            -e HOME=/tmp \\', '            # -e HOME=/tmp \\'],
+    ['            -e HOME=/tmp \\', '            -e HOME=/tmp \\ '],
+    ['            node scripts/run-ci-e2e.mjs', '            # node scripts/run-ci-e2e.mjs'],
+    ['            node scripts/run-ci-e2e.mjs', '            echo "a && node scripts/run-ci-e2e.mjs"'],
+    ['          docker run --rm', '          # docker run --rm'],
+    ['-w "$GITHUB_WORKSPACE" \\', '-w "$GITHUB_WORKSPACE"'],
+  ];
+  for (const [from, to] of mutations) {
+    expect(workflow.split(from)).toHaveLength(2);
+    expect(e2eInvocations(workflow.replace(from, to))).toHaveLength(0);
+  }
 });
