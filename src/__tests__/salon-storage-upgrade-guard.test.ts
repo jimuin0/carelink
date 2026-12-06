@@ -71,11 +71,91 @@ test('forward signed-upload cutover is replayed once by supabase start without t
   // The start step retries across image registries (2026-10-23), so it is a multi-line run
   // that invokes `supabase start`; it must still come before the E2E run.
   const start = workflow.indexOf('name: Start Supabase (fresh-apply gate)');
-  const e2e = workflow.indexOf('run: node scripts/run-ci-e2e.mjs');
+  const e2e = workflow.indexOf('- name: Production Build and HTTPS E2E Tests');
+  const executed = e2eInvocations(workflow);
   expect(start).toBeGreaterThanOrEqual(0);
   expect(e2e).toBeGreaterThan(start);
+  expect(executed).toHaveLength(1);
   expect(workflow.slice(start, e2e)).toMatch(/\bsupabase start\b/);
   expect(workflow).not.toContain('Apply deferred signed-upload cutover');
   expect(workflow).not.toContain('< supabase/deferred-migrations/20260927000001_salon_signed_upload_cutover.sql');
   expect(workflow).not.toContain('supabase db query --linked');
+});
+
+// E2E runs inside the Playwright container (2026-12-06). Returns the lines that really run
+// the E2E script as the container command of one continued `docker run`.
+function e2eInvocations(workflow: string): string[] {
+  const e2e = workflow.indexOf('- name: Production Build and HTTPS E2E Tests');
+  const nextStep = workflow.indexOf('\n      - name:', e2e + 1);
+  const e2eStep = workflow.slice(e2e, nextStep < 0 ? undefined : nextStep);
+  // The container is given the script directly as its command (no shell). Check the raw
+  // lines (no trimming, no comment removal): from `docker run` to the script, every line
+  // must be a non-comment line ending in exactly ` \\` (nothing after the backslash), so a
+  // commented or broken continuation, an echo, or a disabled `docker run` cannot pass.
+  // Neither the E2E job, the Supabase start step it depends on, nor the E2E step itself may
+  // be conditional: an `if:` on any of them could skip the E2E run.
+  const jobStart = workflow.indexOf('\n  e2e-test:\n');
+  const jobEnd = workflow.indexOf('\n  security-scan:', jobStart + 1);
+  if (jobStart < 0 || jobEnd < 0) return [];
+  if (/^ {4}if:/m.test(workflow.slice(jobStart, jobEnd))) return [];
+  const supabaseStep = workflow.indexOf('- name: Start Supabase (fresh-apply gate)');
+  const supabaseEnd = workflow.indexOf('\n      - name:', supabaseStep + 1);
+  if (supabaseStep < 0 || /^ {8}if:/m.test(workflow.slice(supabaseStep, supabaseEnd))) return [];
+  if (/^ {8}if:/m.test(e2eStep)) return [];
+  const raw = e2eStep.split('\n');
+  // The run block may hold only comments and that one command: any other shell line
+  // (e.g. a leftover `exit 0` before it) could end the step before the container starts.
+  const runAt = raw.findIndex(line => line === '        run: |');
+  const envAt = raw.findIndex((line, i) => i > runAt && /^ {8}\S/.test(line));
+  if (runAt < 0) return [];
+  const commands = raw.slice(runAt + 1, envAt < 0 ? undefined : envAt).filter(line => line.trim() && !line.trim().startsWith('#'));
+  // Pin the whole command line by line. Any change to its flags (e.g. `--detach`, which would
+  // let the step finish before the tests do) must be a deliberate edit of this expectation.
+  if (commands.length !== E2E_DOCKER_RUN.length || commands.some((line, i) => line !== E2E_DOCKER_RUN[i])) return [];
+  // The pinned lines must also be contiguous in the raw block: a comment line inside the
+  // continued command ends it early in bash, even though it is filtered out above.
+  const startAt = raw.indexOf(E2E_DOCKER_RUN[0]);
+  if (startAt < 0 || E2E_DOCKER_RUN.some((line, i) => raw[startAt + i] !== line)) return [];
+  return [commands[commands.length - 1]];
+}
+
+const E2E_DOCKER_RUN = [
+  '          docker run --rm --network host --ipc host \\',
+  '            --user "$(id -u):$(id -g)" \\',
+  '            --group-add "$(stat -c %g /var/run/docker.sock)" \\',
+  '            -v /var/run/docker.sock:/var/run/docker.sock \\',
+  '            -v "$(command -v docker):/usr/local/bin/docker:ro" \\',
+  '            -e HOME=/tmp \\',
+  '            -e CI -e GITHUB_ACTIONS -e RUNNER_TEMP \\',
+  '            -e SALON_REGISTRATION_V2_ENABLED -e SKIP_ENV_VALIDATION -e PLAYWRIGHT_BASE_URL \\',
+  '            -e NEXT_PUBLIC_SUPABASE_URL -e NEXT_PUBLIC_SUPABASE_ANON_KEY -e SUPABASE_SERVICE_ROLE_KEY \\',
+  '            -v "$GITHUB_WORKSPACE:$GITHUB_WORKSPACE" -v "$RUNNER_TEMP:$RUNNER_TEMP" \\',
+  '            -w "$GITHUB_WORKSPACE" \\',
+  '            "$PLAYWRIGHT_IMAGE" \\',
+  '            node scripts/run-ci-e2e.mjs',
+];
+
+test('E2E invocation guard rejects commented, broken, echoed or disabled container runs', () => {
+  const workflow = readFileSync(join(process.cwd(), '.github/workflows/ci.yml'), 'utf8');
+  expect(e2eInvocations(workflow)).toHaveLength(1);
+  const mutations: Array<[string, string]> = [
+    ['            -e HOME=/tmp \\', '            # -e HOME=/tmp \\'],
+    ['            -e HOME=/tmp \\', '            -e HOME=/tmp \\ '],
+    ['            node scripts/run-ci-e2e.mjs', '            # node scripts/run-ci-e2e.mjs'],
+    ['            node scripts/run-ci-e2e.mjs', '            echo "a && node scripts/run-ci-e2e.mjs"'],
+    ['          docker run --rm', '          # docker run --rm'],
+    ['-w "$GITHUB_WORKSPACE" \\', '-w "$GITHUB_WORKSPACE"'],
+    ['            -e HOME=/tmp \\', '            -e HOME=/tmp # runner home \\'],
+    ['      - name: Production Build and HTTPS E2E Tests\n', '      - name: Production Build and HTTPS E2E Tests\n        if: ${{ false }}\n'],
+    ['  e2e-test:\n', '  e2e-test:\n    if: ${{ false }}\n'],
+    ['          docker run --rm', '          exit 0\n          docker run --rm'],
+    ['          docker run --rm --network host', '          docker run --rm --detach --network host'],
+    ['            -e HOME=/tmp \\', '            # Home directory for the runner user\n            -e HOME=/tmp \\'],
+    ['            node scripts/run-ci-e2e.mjs\n', '            node scripts/run-ci-e2e.mjs\n          exit 1\n'],
+    ['      - name: Start Supabase (fresh-apply gate)\n', '      - name: Start Supabase (fresh-apply gate)\n        if: ${{ false }}\n'],
+  ];
+  for (const [from, to] of mutations) {
+    expect(workflow.split(from)).toHaveLength(2);
+    expect(e2eInvocations(workflow.replace(from, to))).toHaveLength(0);
+  }
 });
