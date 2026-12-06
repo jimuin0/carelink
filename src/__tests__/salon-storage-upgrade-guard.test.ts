@@ -103,6 +103,13 @@ function e2eInvocations(workflow: string): string[] {
   if (supabaseStep < 0 || /^ {8}if:/m.test(workflow.slice(supabaseStep, supabaseEnd))) return [];
   if (/^ {8}if:/m.test(e2eStep)) return [];
   const raw = e2eStep.split('\n');
+  // The run block may hold only comments and that one command: any other shell line
+  // (e.g. a leftover `exit 0` before it) could end the step before the container starts.
+  const runAt = raw.findIndex(line => line === '        run: |');
+  const envAt = raw.findIndex((line, i) => i > runAt && /^ {8}\S/.test(line));
+  if (runAt < 0) return [];
+  const commands = raw.slice(runAt + 1, envAt < 0 ? undefined : envAt).filter(line => line.trim() && !line.trim().startsWith('#'));
+  if (!/^\s*docker run /.test(commands[0] ?? '') || commands[commands.length - 1] !== '            node scripts/run-ci-e2e.mjs') return [];
   const executed = raw.filter((line, i) => {
     if (line !== '            node scripts/run-ci-e2e.mjs' || raw[i - 1] !== '            "$PLAYWRIGHT_IMAGE" \\') return false;
     for (let j = i - 1; j >= 0; j -= 1) {
@@ -127,6 +134,8 @@ test('E2E invocation guard rejects commented, broken, echoed or disabled contain
     ['            -e HOME=/tmp \\', '            -e HOME=/tmp # runner home \\'],
     ['      - name: Production Build and HTTPS E2E Tests\n', '      - name: Production Build and HTTPS E2E Tests\n        if: ${{ false }}\n'],
     ['  e2e-test:\n', '  e2e-test:\n    if: ${{ false }}\n'],
+    ['          docker run --rm', '          exit 0\n          docker run --rm'],
+    ['            node scripts/run-ci-e2e.mjs\n', '            node scripts/run-ci-e2e.mjs\n          exit 1\n'],
     ['      - name: Start Supabase (fresh-apply gate)\n', '      - name: Start Supabase (fresh-apply gate)\n        if: ${{ false }}\n'],
   ];
   for (const [from, to] of mutations) {
