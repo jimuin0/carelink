@@ -76,13 +76,17 @@ test('forward signed-upload cutover is replayed once by supabase start without t
   const e2e = workflow.indexOf('- name: Production Build and HTTPS E2E Tests');
   const nextStep = workflow.indexOf('\n      - name:', e2e + 1);
   const e2eStep = workflow.slice(e2e, nextStep < 0 ? undefined : nextStep);
-  // The container runs `bash -c '<cmd> && <cmd> ...'`; one of those commands must be exactly
-  // the E2E script, so echoing or quoting the text cannot satisfy the check.
-  const executed = e2eStep.split('\n')
-    .filter(line => !line.trim().startsWith('#'))
-    .flatMap(line => [...line.matchAll(/bash -c '([^']*)'/g)].map(m => m[1]))
-    .flatMap(script => script.split('&&').map(command => command.trim()))
-    .filter(command => command === 'node scripts/run-ci-e2e.mjs');
+  // The container is given the script directly as its command (no shell), so the
+  // `docker run` in this step must end with exactly these two lines.
+  const lines = e2eStep.split('\n').map(line => line.trim()).filter(line => line && !line.startsWith('#'));
+  // ...and those lines must be the tail of one continued `docker run` command: every line
+  // from `docker run` down to the image ends with a line continuation.
+  const executed = lines.filter((line, i) => {
+    if (line !== 'node scripts/run-ci-e2e.mjs' || lines[i - 1] !== '"$PLAYWRIGHT_IMAGE" \\') return false;
+    let j = i - 1;
+    while (j >= 0 && lines[j].endsWith(' \\') && !lines[j].startsWith('docker run ')) j -= 1;
+    return j >= 0 && lines[j].startsWith('docker run ') && lines[j].endsWith(' \\');
+  });
   expect(start).toBeGreaterThanOrEqual(0);
   expect(e2e).toBeGreaterThan(start);
   expect(executed).toHaveLength(1);
