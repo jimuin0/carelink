@@ -92,11 +92,13 @@ function e2eInvocations(workflow: string): string[] {
   // lines (no trimming, no comment removal): from `docker run` to the script, every line
   // must be a non-comment line ending in exactly ` \\` (nothing after the backslash), so a
   // commented or broken continuation, an echo, or a disabled `docker run` cannot pass.
+  // The step itself must not be conditional (an `if:` could skip it).
+  if (/^\s{8}if:/m.test(e2eStep)) return [];
   const raw = e2eStep.split('\n');
   const executed = raw.filter((line, i) => {
     if (line !== '            node scripts/run-ci-e2e.mjs' || raw[i - 1] !== '            "$PLAYWRIGHT_IMAGE" \\') return false;
     for (let j = i - 1; j >= 0; j -= 1) {
-      if (!/^\s*[^#\s].* \\$/.test(raw[j])) return false;
+      if (!/^\s*[^#\s][^#]* \\$/.test(raw[j])) return false;
       if (/^\s*docker run /.test(raw[j])) return true;
     }
     return false;
@@ -114,6 +116,8 @@ test('E2E invocation guard rejects commented, broken, echoed or disabled contain
     ['            node scripts/run-ci-e2e.mjs', '            echo "a && node scripts/run-ci-e2e.mjs"'],
     ['          docker run --rm', '          # docker run --rm'],
     ['-w "$GITHUB_WORKSPACE" \\', '-w "$GITHUB_WORKSPACE"'],
+    ['            -e HOME=/tmp \\', '            -e HOME=/tmp # runner home \\'],
+    ['      - name: Production Build and HTTPS E2E Tests\n', '      - name: Production Build and HTTPS E2E Tests\n        if: ${{ false }}\n'],
   ];
   for (const [from, to] of mutations) {
     expect(workflow.split(from)).toHaveLength(2);
