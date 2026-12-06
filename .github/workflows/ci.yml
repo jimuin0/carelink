@@ -264,8 +264,13 @@ jobs:
         # (127.0.0.1:54321) に届き、作業フォルダと RUNNER_TEMP は同じパスで共有する。
         # ランナーと同じ uid/gid で動かし、生成物（.next・playwright-report）の所有者を揃える。
         run: |
+          # 一部の E2E は `docker exec supabase_db_carelink psql` で使い捨て DB を直接確かめる。
+          # ランナーの docker CLI とソケットを渡し、ソケットのグループに加える。
           docker run --rm --network host --ipc host \
             --user "$(id -u):$(id -g)" \
+            --group-add "$(stat -c %g /var/run/docker.sock)" \
+            -v /var/run/docker.sock:/var/run/docker.sock \
+            -v "$(command -v docker):/usr/local/bin/docker:ro" \
             -e HOME=/tmp/carelink-e2e-home \
             -e CI -e GITHUB_ACTIONS -e RUNNER_TEMP \
             -e SALON_REGISTRATION_V2_ENABLED -e SKIP_ENV_VALIDATION -e PLAYWRIGHT_BASE_URL \
