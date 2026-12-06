@@ -47,11 +47,21 @@ else
   "${PSQL[@]}" -d postgres -c "CREATE DATABASE $DB;" >/dev/null
 fi
 
+# 本番（Supabase）と同じく拡張を置く extensions を search_path に含める（2026-12-05）。
+"${PSQL[@]}" -d postgres -c "ALTER DATABASE $DB SET search_path = \"\$user\", public, extensions;" >/dev/null
+
 # Supabase が既定で用意しているものだけを再現する（業務テーブルは 1 つも作らない）。
 "${PSQL[@]}" -d "$DB" -f "$ROOT/supabase/shadow/00_bootstrap.sql" >/dev/null
 
 applied=0
 for f in "$ROOT"/supabase/migrations/*.sql; do
+  # 本番に適用されるのは Supabase CLI が migration と認める「<数字>_<名前>.sql」だけ。
+  # combined_phase2_to_6.sql のような手作業用のまとめファイルは本番に当たらないのに、
+  # glob 順で最後に流れて DROP 済みのポリシー（blog_posts_member_all 等）を作り直し、
+  # 「本番に無い定義」を誤報させていた（2026-12-05）。
+  if [[ ! "$(basename "$f")" =~ ^[0-9]+_.+\.sql$ ]]; then
+    continue
+  fi
   if [[ "${CARELINK_LISTING_LEGACY_FIXTURE:-}" == 1 && "$DB" == carelink_shadow*
     && "$f" == *"_publish_requires_confirmed_hours.sql" ]]; then
     "${PSQL[@]}" -d "$DB" -f "$ROOT/supabase/shadow/listing-legacy-before.sql" >/dev/null
