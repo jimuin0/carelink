@@ -239,72 +239,41 @@ jobs:
           npm run test:contract -- --runInBand --runTestsByPath tests/contract/schema-invariants.contract.test.ts tests/contract/supabase-contract.test.ts tests/contract/local-mutation.contract.test.ts --json --outputFile="$RUNNER_TEMP/local-supabase-contract.json"
           node scripts/check-local-supabase-contract.mjs results "$RUNNER_TEMP/local-supabase-contract.json"
           echo "Isolated local Supabase API contracts passed with zero skips. This is not hosted staging or production verification." >> "$GITHUB_STEP_SUMMARY"
-      - name: Install Playwright Browsers
-        # playwright.config の 2 プロジェクト（chromium / Mobile Safari=webkit）を両方導入。
-        # 従来は chromium のみで webkit 系の E2E が実行されない盲点があった。
-        # 2026-10-23: apt の取得が 28 分止まり、ジョブ全体の 30 分上限で E2E が 1 本も走らずに
-        # 打ち切られた（#795）。依存導入は1回3分で切り、3回まで取り直す。
-        # 8分待ちの再試行でも15分を消費したため、E2E本体の30分枠を確保する。
-        # root の apt 子プロセスは一般ユーザーの timeout では終了できず、次の試行が
-        # dpkg lock で失敗する。依存導入だけを root の timeout 配下で実行する。
+      - name: Pull Playwright container image
+        # 恒久策（2026-12-06）：E2E のブラウザと OS 依存を、実行時の apt 取得ではなく
+        # Playwright 公式イメージ（mcr.microsoft.com、Ubuntu archive とは別の配布元）から得る。
+        # 2026-10-23・11-23・12-06 に Ubuntu のパッケージ配布サーバーへの接続失敗で
+        # `playwright install-deps` が止まり、E2E が 1 本も走らないことが繰り返された。
+        # イメージのタグは package-lock.json の playwright 版と一致させる（下で照合する）。
         run: |
-          playwright_node="$(command -v node)"
-          playwright_cli="$PWD/node_modules/playwright/cli.js"
-          # This disposable runner owns the configuration; never remove lock
-          # files or kill unrelated package-manager processes to recover.
-          sudo tee /etc/apt/apt.conf.d/99carelink-ci-network >/dev/null <<'EOF'
-          Acquire::Retries "0";
-          Acquire::http::Timeout "15";
-          Acquire::https::Timeout "15";
-          DPkg::Lock::Timeout "60";
-          EOF
-          # Regional Ubuntu mirrors (Azure, and since 2026-11-23 the EC2
-          # us-east-2 mirror reached via mirror+file:/etc/apt/apt-mirrors.txt)
-          # repeatedly stalled package downloads on fresh runners. Use the
-          # official archive with the same suites and signing keys; keep
-          # dependency validation and the bounded retries.
-          sudo python3 - <<'PYTHON'
-          import re
-          from pathlib import Path
-          official = 'https://archive.ubuntu.com/ubuntu/'
-          regional = re.compile(r'https?://(?:[a-z0-9-]+\.)+archive\.ubuntu\.com/ubuntu/?')
-          mirror_list = re.compile(r'mirror\+file:/etc/apt/apt-mirrors\.txt/?')
-          source_dir = Path('/etc/apt/sources.list.d')
-          sources = [Path('/etc/apt/sources.list'), *source_dir.glob('*.sources'), *source_dir.glob('*.list')]
-          for source in sources:
-              if not source.exists():
-                  continue
-              original = source.read_text()
-              updated = regional.sub(official, mirror_list.sub(official, original))
-              if updated != original:
-                  source.write_text(updated)
-                  print('Using official Ubuntu archive:', source.name)
-          PYTHON
-          dependencies_installed=0
+          locked="$(node -p "require('./package-lock.json').packages['node_modules/playwright'].version")"
+          image="mcr.microsoft.com/playwright:v${locked}-noble"
+          echo "PLAYWRIGHT_IMAGE=$image" >> "$GITHUB_ENV"
           for attempt in 1 2 3; do
-            if sudo timeout --kill-after=15s 180 "$playwright_node" "$playwright_cli" install-deps chromium webkit; then
-              dependencies_installed=1
-              break
-            fi
-            echo "playwright OS dependencies failed or timed out (attempt $attempt)" >&2
-            # A bounded retry may have interrupted package configuration. The
-            # root timeout has already terminated its own process group.
-            sudo timeout --kill-after=15s 120 dpkg --configure -a
-            sleep 10
-          done
-          test "$dependencies_installed" -eq 1
-          for attempt in 1 2 3; do
-            if timeout --kill-after=15s 480 "$playwright_node" "$playwright_cli" install chromium webkit; then
+            if timeout --kill-after=15s 300 docker pull "$image"; then
               exit 0
             fi
-            echo "playwright install failed or timed out (attempt $attempt)" >&2
-            sleep 10
+            echo "playwright image pull failed or timed out (attempt $attempt)" >&2
+            sleep 20
           done
           exit 1
       - name: Production Build and HTTPS E2E Tests
         # Browser and server use the same TLS local Supabase origin. In-memory
         # private keys; public CA only for Node trust; no TLS bypass flags.
-        run: node scripts/run-ci-e2e.mjs
+        # 公式イメージ内で実行する。--network host でランナー上のローカル Supabase
+        # (127.0.0.1:54321) に届き、作業フォルダと RUNNER_TEMP は同じパスで共有する。
+        # ランナーと同じ uid/gid で動かし、生成物（.next・playwright-report）の所有者を揃える。
+        run: |
+          docker run --rm --network host --ipc host \
+            --user "$(id -u):$(id -g)" \
+            -e HOME=/tmp/carelink-e2e-home \
+            -e CI -e GITHUB_ACTIONS -e RUNNER_TEMP \
+            -e SALON_REGISTRATION_V2_ENABLED -e SKIP_ENV_VALIDATION -e PLAYWRIGHT_BASE_URL \
+            -e NEXT_PUBLIC_SUPABASE_URL -e NEXT_PUBLIC_SUPABASE_ANON_KEY -e SUPABASE_SERVICE_ROLE_KEY \
+            -v "$GITHUB_WORKSPACE:$GITHUB_WORKSPACE" -v "$RUNNER_TEMP:$RUNNER_TEMP" \
+            -w "$GITHUB_WORKSPACE" \
+            "$PLAYWRIGHT_IMAGE" \
+            bash -c 'mkdir -p "$HOME" && node --version && node scripts/run-ci-e2e.mjs'
         env:
           # Disposable DB only. Production remains gated until commit/claim
           # integration and schema/history reconciliation have passed.

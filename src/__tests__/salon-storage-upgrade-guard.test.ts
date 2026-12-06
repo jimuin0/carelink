@@ -71,7 +71,8 @@ test('forward signed-upload cutover is replayed once by supabase start without t
   // The start step retries across image registries (2026-10-23), so it is a multi-line run
   // that invokes `supabase start`; it must still come before the E2E run.
   const start = workflow.indexOf('name: Start Supabase (fresh-apply gate)');
-  const e2e = workflow.indexOf('run: node scripts/run-ci-e2e.mjs');
+  // E2E runs inside the Playwright container (2026-12-06), so match the script invocation itself.
+  const e2e = workflow.indexOf('node scripts/run-ci-e2e.mjs');
   expect(start).toBeGreaterThanOrEqual(0);
   expect(e2e).toBeGreaterThan(start);
   expect(workflow.slice(start, e2e)).toMatch(/\bsupabase start\b/);
