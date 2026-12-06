@@ -92,8 +92,16 @@ function e2eInvocations(workflow: string): string[] {
   // lines (no trimming, no comment removal): from `docker run` to the script, every line
   // must be a non-comment line ending in exactly ` \\` (nothing after the backslash), so a
   // commented or broken continuation, an echo, or a disabled `docker run` cannot pass.
-  // The step itself must not be conditional (an `if:` could skip it).
-  if (/^\s{8}if:/m.test(e2eStep)) return [];
+  // Neither the E2E job, the Supabase start step it depends on, nor the E2E step itself may
+  // be conditional: an `if:` on any of them could skip the E2E run.
+  const jobStart = workflow.indexOf('\n  e2e-test:\n');
+  const jobEnd = workflow.indexOf('\n  security-scan:', jobStart + 1);
+  if (jobStart < 0 || jobEnd < 0) return [];
+  if (/^ {4}if:/m.test(workflow.slice(jobStart, jobEnd))) return [];
+  const supabaseStep = workflow.indexOf('- name: Start Supabase (fresh-apply gate)');
+  const supabaseEnd = workflow.indexOf('\n      - name:', supabaseStep + 1);
+  if (supabaseStep < 0 || /^ {8}if:/m.test(workflow.slice(supabaseStep, supabaseEnd))) return [];
+  if (/^ {8}if:/m.test(e2eStep)) return [];
   const raw = e2eStep.split('\n');
   const executed = raw.filter((line, i) => {
     if (line !== '            node scripts/run-ci-e2e.mjs' || raw[i - 1] !== '            "$PLAYWRIGHT_IMAGE" \\') return false;
@@ -118,6 +126,8 @@ test('E2E invocation guard rejects commented, broken, echoed or disabled contain
     ['-w "$GITHUB_WORKSPACE" \\', '-w "$GITHUB_WORKSPACE"'],
     ['            -e HOME=/tmp \\', '            -e HOME=/tmp # runner home \\'],
     ['      - name: Production Build and HTTPS E2E Tests\n', '      - name: Production Build and HTTPS E2E Tests\n        if: ${{ false }}\n'],
+    ['  e2e-test:\n', '  e2e-test:\n    if: ${{ false }}\n'],
+    ['      - name: Start Supabase (fresh-apply gate)\n', '      - name: Start Supabase (fresh-apply gate)\n        if: ${{ false }}\n'],
   ];
   for (const [from, to] of mutations) {
     expect(workflow.split(from)).toHaveLength(2);
