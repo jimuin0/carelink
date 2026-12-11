@@ -478,3 +478,24 @@ describe('Slack テスト通知', () => {
     expect(slackCalls()).toHaveLength(1);
   });
 });
+
+describe('受付番号のリンク（?id=）で開いたとき', () => {
+  beforeEach(() => { window.history.replaceState(null, '', `/admin/inquiries?id=${id}`); });
+  afterEach(() => { window.history.replaceState(null, '', '/'); });
+
+  test('その1件だけを読み、手で開いたときと同じく返信履歴も1回だけ読む（Codex 指摘 SLACK-12）', async () => {
+    render(<Page />);
+    expect(await screen.findByText('合成問い合わせ')).toBeVisible();
+    await waitFor(() => expect(mockFetch).toHaveBeenCalledWith(`/api/admin/inquiries/${id}/reply`, expect.anything()));
+    expect(mockFetch).toHaveBeenCalledWith(`/api/admin/inquiries?status=all&id=${id}`, expect.anything());
+    expect(mockFetch.mock.calls.filter(([url]) => String(url).endsWith('/reply'))).toHaveLength(1);
+  });
+
+  test('セッション切れのとき、ログイン後にその1件へ戻れる（Codex 指摘 SLACK-13）', async () => {
+    mockFetch.mockImplementation((input: RequestInfo | URL) =>
+      String(input).endsWith('/reply') ? response({ reply: null }) : Promise.resolve({ ...response({}, false), status: 401 }));
+    render(<Page />);
+    expect(await screen.findByRole('alert')).toHaveTextContent('ログインが必要です');
+    expect(screen.getByRole('link', { name: 'ログイン画面へ' })).toHaveAttribute('href', `/auth/login?redirect=${encodeURIComponent(`/admin/inquiries?id=${id}`)}`);
+  });
+});

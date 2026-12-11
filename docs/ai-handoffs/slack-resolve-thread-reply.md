@@ -23,3 +23,94 @@ origin/main からの差分すべて（src/lib/slack.ts、src/lib/inquiry-slack-
 必須の試験：`npx jest src/lib/__tests__/slack.test.ts src/lib/__tests__/inquiry-slack-actions.test.ts src/lib/__tests__/admin-inquiry-list.test.ts src/app/api/admin/inquiries`
 
 実際の Slack・本番には送らないこと。秘密値を出力に書かないこと。
+
+## Claude経由のCodex判定（2026-12-12T00:59:02+09:00・a8b783f1c528）
+
+- 判定（codex-review の台帳）: 不合格
+- 検査の種類・モデル・深さ: 最終（refs/remotes/origin/main の先端 66700930f77d5b58026f936df3513c104d2d0015 から）・gpt-6.2-sol・high
+- 対象SHA: `a8b783f1c528ba099a8ad67ca3c179f1abe02252`
+
+Codex の最終出力（全文）:
+
+````text
+{
+  "verdict": "fail",
+  "target_sha": "a8b783f1c528ba099a8ad67ca3c179f1abe02252",
+  "summary": "必須の Jest は7スイート・245件すべて合格しました。追加の独立試験10件のうち5件で基準違反または回帰を再現したため、マージ前検査は不合格です。",
+  "scope": "比較元 66700930f77d5b58026f936df3513c104d2d0015 からの全15ファイルの差分を読み、SLACK-01〜08を再検査しました。通常のスレッド返信、同名・同日・伏せ字・名前なしでも識別できる受付番号、投稿拒否時の代替経路、運営管理者限定のUUID検索を模擬応答で確認しました。分岐100%の設定とCIゲートは差分で照合し、テストの削除・skipがないことを確認しました。全体の網羅率は再測定していません。指定Jest、関連回帰試験、追加の模擬試験、型検査、lint、lint:debtを作業フォルダ内で実行しました。実Slack、実DB、外部サービスとの通信はありません。",
+  "findings": [
+    {
+      "id": "SLACK-09",
+      "kind": "認証判定",
+      "severity": "high",
+      "detail": "src/lib/slack.ts:223 の users.info は HTTP ステータスを確認せず、本文の ok が true ならメールアドレスを採用します。HTTP 503 と ok:true の本文を返す模擬応答で、本人確認を打ち切るべきところ、解決RPCが1回呼ばれ、公開スレッドへの投稿まで進みました。合格基準6に違反します。"
+    },
+    {
+      "id": "SLACK-10",
+      "kind": "失敗通知",
+      "severity": "medium",
+      "detail": "src/lib/slack.ts:254,276 は response_url の型を確かめる前に startsWith を呼びます。投稿拒否に加え、受信JSONの response_url が数値だった場合を模擬すると、解決後に TypeError が発生し、既知のチャンネルと利用者への chat.postEphemeral が呼ばれませんでした。SLACK-02・08の代替経路がこの入力で途切れます。"
+    },
+    {
+      "id": "SLACK-11",
+      "kind": "失敗通知",
+      "severity": "medium",
+      "detail": "src/lib/inquiry-slack-actions.ts:202,261 では更新RPCが例外を返すと、押した本人への失敗返信に進みません。模擬RPCを例外終了させると、返信の呼び出しは0件でした。合格基準4の失敗理由を本人に届けられません。"
+    },
+    {
+      "id": "SLACK-12",
+      "kind": "画面動作",
+      "severity": "medium",
+      "detail": "src/app/admin/inquiries/page.tsx:151–155,492–498 では、受付番号リンクで詳細を自動展開する際に返信履歴を取得しません。模擬画面で対象の詳細は開きましたが、返信履歴APIへのリクエストは0件で、返信欄が無効のままでした。いったん閉じて手動で開き直すと取得が始まります。"
+    },
+    {
+      "id": "SLACK-13",
+      "kind": "画面動作",
+      "severity": "medium",
+      "detail": "src/app/admin/inquiries/page.tsx:477 のログインリンクは戻り先から受付番号を落とします。受付番号リンクを開き、一覧APIがセッション切れで401を返す状況を模擬すると、ログイン後の戻り先が通常一覧になり、対象の1件を開けませんでした。"
+    }
+  ],
+  "tests": [
+    {
+      "command": "npx jest src/lib/__tests__/slack.test.ts src/lib/__tests__/inquiry-slack-actions.test.ts src/lib/__tests__/admin-inquiry-list.test.ts src/app/api/admin/inquiries",
+      "result": "pass",
+      "sha": "a8b783f1c528ba099a8ad67ca3c179f1abe02252"
+    },
+    {
+      "command": "npx jest --silent src/app/admin/inquiries src/app/api/slack/interactions src/lib/__tests__/inquiry-backlog.test.ts src/__tests__/slack-single-egress.test.ts",
+      "result": "pass",
+      "sha": "a8b783f1c528ba099a8ad67ca3c179f1abe02252"
+    },
+    {
+      "command": "npx jest --silent --runInBand --testMatch \"<rootDir>/.codex-review/offline-*.test.*\"",
+      "result": "fail",
+      "sha": "a8b783f1c528ba099a8ad67ca3c179f1abe02252"
+    },
+    {
+      "command": "npx tsc --noEmit",
+      "result": "pass",
+      "sha": "a8b783f1c528ba099a8ad67ca3c179f1abe02252"
+    },
+    {
+      "command": "npm run lint",
+      "result": "pass",
+      "sha": "a8b783f1c528ba099a8ad67ca3c179f1abe02252"
+    },
+    {
+      "command": "npm run lint:debt",
+      "result": "pass",
+      "sha": "a8b783f1c528ba099a8ad67ca3c179f1abe02252"
+    },
+    {
+      "command": "git diff --exit-code 66700930f77d5b58026f936df3513c104d2d0015 a8b783f1c528ba099a8ad67ca3c179f1abe02252 -- jest.config.js .github/workflows/ci.yml package.json package-lock.json",
+      "result": "pass",
+      "sha": "a8b783f1c528ba099a8ad67ca3c179f1abe02252"
+    },
+    {
+      "command": "git diff --check 66700930f77d5b58026f936df3513c104d2d0015 a8b783f1c528ba099a8ad67ca3c179f1abe02252",
+      "result": "pass",
+      "sha": "a8b783f1c528ba099a8ad67ca3c179f1abe02252"
+    }
+  ]
+}
+````

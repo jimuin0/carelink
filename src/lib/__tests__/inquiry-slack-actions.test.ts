@@ -34,7 +34,8 @@ function fakeDb(lookup: Result, rpc: Result = { data: { resolved_at: '2026-11-27
 
 const fetchMock = jest.fn();
 function slackUser(user: unknown, ok = true) {
-  fetchMock.mockImplementation((url: string) => Promise.resolve({ json: () => Promise.resolve(url.includes('users.info') ? { ok, user } : { ok: true }) }));
+  // users.info など Web API は HTTP 成功で返す。response_url は HTTP の成功を返さない（＝届かない扱い）ままにする
+  fetchMock.mockImplementation((url: string) => Promise.resolve({ ok: !url.startsWith('https://hooks.slack.com/'), json: () => Promise.resolve(url.includes('users.info') ? { ok, user } : { ok: true }) }));
 }
 const respondedBody = () => {
   const call = fetchMock.mock.calls.find(([url]) => url === RESPONSE_URL);
@@ -274,12 +275,14 @@ describe('resolveInquiryFromSlack', () => {
 
   test.each([
     ['users.info が失敗', () => slackUser(undefined, false)],
-    ['users.info の ok が真偽値でない（"true"）', () => fetchMock.mockImplementation((url: string) => Promise.resolve({ json: () => Promise.resolve(url.includes('users.info') ? { ok: 'true', user: { profile: { email: 'a@example.invalid' } } } : { ok: true }) }))],
+    ['users.info の ok が真偽値でない（"true"）', () => fetchMock.mockImplementation((url: string) => Promise.resolve({ ok: true, json: () => Promise.resolve(url.includes('users.info') ? { ok: 'true', user: { profile: { email: 'a@example.invalid' } } } : { ok: true }) }))],
     ['退会済み', () => slackUser({ deleted: true, profile: { email: 'a@example.invalid' } })],
     ['bot', () => slackUser({ is_bot: true, profile: { email: 'a@example.invalid' } })],
     ['メールが空', () => slackUser({ profile: { email: '  ' } })],
     ['メール欄が無い', () => slackUser({})],
     ['通信例外', () => fetchMock.mockImplementation((url: string) => url.includes('users.info') ? Promise.reject(new Error('x')) : Promise.resolve({}))],
+    // HTTP が失敗なら本文が ok:true でも本人確認を打ち切る（Codex 指摘 SLACK-09）
+    ['users.info が HTTP 503 で本文は ok:true', () => fetchMock.mockImplementation((url: string) => Promise.resolve({ ok: !url.includes('users.info'), status: 503, json: () => Promise.resolve({ ok: true, user: { profile: { email: 'a@example.invalid' } } }) }))],
   ])('%s → no_email（何も変えない）', async (_l, setup) => {
     setup();
     const { db, raw } = fakeDb({ data: [{ id: ACTOR }], error: null });
@@ -391,7 +394,7 @@ describe('resolveInquiryFromSlack', () => {
       (postToSlack as jest.Mock).mockResolvedValue({ ok: false, error: 'not_in_channel' });
       fetchMock.mockImplementation((url: string) => Promise.resolve(url === RESPONSE_URL
         ? { ok: true, json: () => Promise.resolve({}) }
-        : { json: () => Promise.resolve(url.includes('users.info') ? { ok: true, user: { profile: { email: 'a@example.invalid' } } } : { ok: true }) }));
+        : { ok: true, json: () => Promise.resolve(url.includes('users.info') ? { ok: true, user: { profile: { email: 'a@example.invalid' } } } : { ok: true }) }));
       const { db } = fakeDb({ data: [{ id: ACTOR }], error: null });
       await expect(resolveInquiryFromSlack(db, inThread, ID)).resolves.toBe('resolved');
       const calls = fetchMock.mock.calls.filter(([url]) => url === RESPONSE_URL).map(([, init]) => JSON.parse(init.body));
@@ -468,7 +471,8 @@ describe('resolveInquiryFromSlack', () => {
       await expect(slack.replyInThreadViaResponseUrl(RESPONSE_URL, '1.2', 't', [])).resolves.toBe(false);
     });
 
-    test.each([[undefined], ['https://evil.example/hook']])('Slack の送り先でない URL（%s）には送らない', async (url) => {
+    // 受信 JSON の値は文字列とは限らない（Codex 指摘 SLACK-10）
+    test.each([[undefined], ['https://evil.example/hook'], [123], [null], [{}]])('Slack の送り先でない値（%p）には送らない', async (url) => {
       await expect(slack.replyInThreadViaResponseUrl(url, '1.2', 't', [])).resolves.toBe(false);
       expect(fetchMock).not.toHaveBeenCalled();
     });
@@ -641,7 +645,7 @@ describe('resolveInquiryFromSlack', () => {
     await resolveInquiryFromSlack(db, { user: { id: 'U1' }, response_url: 'https://evil.example/x' }, ID);
     await resolveInquiryFromSlack(db, { user: { id: 'U1' } }, ID);
     expect(fetchMock.mock.calls.every(([url]) => String(url).includes('users.info'))).toBe(true);
-    fetchMock.mockImplementation((url: string) => url.includes('users.info') ? Promise.resolve({ json: () => Promise.resolve({ ok: true, user: { profile: { email: 'a@example.invalid' } } }) }) : Promise.reject(new Error('down')));
+    fetchMock.mockImplementation((url: string) => url.includes('users.info') ? Promise.resolve({ ok: true, json: () => Promise.resolve({ ok: true, user: { profile: { email: 'a@example.invalid' } } }) }) : Promise.reject(new Error('down')));
     await expect(resolveInquiryFromSlack(db, payload, ID)).resolves.toBe('not_admin');
   });
 
@@ -654,5 +658,26 @@ describe('resolveInquiryFromSlack', () => {
     await slack.respondToSlackAction(RESPONSE_URL, 'x');
     expect(fetchMock).not.toHaveBeenCalled();
     jest.dontMock('../preview-capabilities');
+  });
+});
+
+describe('受信した値や更新の例外でも、押した本人に失敗を届ける（Codex 指摘 SLACK-10・SLACK-11）', () => {
+  const payload = { user: { id: 'U1' }, channel: { id: 'C1' }, response_url: RESPONSE_URL };
+
+  test('更新 RPC が例外なら failed を返し、押した本人に知らせる', async () => {
+    slackUser({ profile: { email: 'a@example.invalid' } });
+    const { db, raw } = fakeDb({ data: [{ id: ACTOR }], error: null });
+    raw.rpc.mockImplementation(() => Promise.reject(new Error('down')));
+    await expect(resolveInquiryFromSlack(db, payload, ID)).resolves.toBe('failed');
+    const ephemeral = fetchMock.mock.calls.find(([url]) => String(url).includes('chat.postEphemeral'));
+    expect(JSON.parse(ephemeral[1].body)).toMatchObject({ channel: 'C1', user: 'U1', text: expect.stringContaining('状態を確かめてください') });
+  });
+
+  test('response_url が数値でも例外にせず、本人には chat.postEphemeral で知らせる', async () => {
+    slackUser({ profile: { email: 'a@example.invalid' } });
+    (postToSlack as jest.Mock).mockResolvedValue({ ok: false, error: 'not_in_channel' });
+    const { db } = fakeDb({ data: [{ id: ACTOR }], error: null });
+    await expect(resolveInquiryFromSlack(db, { ...payload, message: { ts: '111.222' }, response_url: 123 as never }, ID)).resolves.toBe('resolved');
+    expect(fetchMock.mock.calls.some(([url]) => String(url).includes('chat.postEphemeral'))).toBe(true);
   });
 });

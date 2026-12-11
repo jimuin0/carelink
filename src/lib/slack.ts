@@ -212,6 +212,14 @@ export async function postToSlackWithThreadGrouping(opts: {
 }
 
 /**
+ * ボタン操作の response_url として送ってよい値か。受信した JSON の値は文字列とは限らないので型から確かめる
+ * （数値などで startsWith が例外になり、本人への代替の返事まで止まっていた・Codex 指摘 SLACK-10）。
+ */
+export function isSlackResponseUrl(value: unknown): value is string {
+  return typeof value === 'string' && value.startsWith('https://hooks.slack.com/');
+}
+
+/**
  * Slack ユーザーのメールアドレスを users.info で取る（ボタンを押した人の確認用・users:read.email の権限が要る）。
  * 取れない・退会済み・bot・Preview は null。throw しない。
  */
@@ -221,6 +229,8 @@ export async function getSlackUserEmail(userId: string): Promise<string | null> 
   if (!token) return null;
   try {
     const res = await fetch(`${SLACK_API_BASE}/users.info?user=${encodeURIComponent(userId)}`, { headers: { Authorization: `Bearer ${token}` } });
+    // HTTP が失敗なら本文に関係なく本人確認を打ち切る（Codex 指摘 SLACK-09）
+    if (!res.ok) return null;
     const json = await res.json() as { ok?: unknown; user?: { deleted?: boolean; is_bot?: boolean; profile?: { email?: string } } };
     if (json.ok !== true || !json.user || json.user.deleted || json.user.is_bot) return null;
     const email = json.user.profile?.email?.trim().toLowerCase();
@@ -245,13 +255,13 @@ export async function getSlackUserEmail(userId: string): Promise<string | null> 
  * HTTP の成功だけで届いたとみなす（response_url は成功時に本文で ok を返さないため）。
  */
 export async function replyInThreadViaResponseUrl(
-  responseUrl: string | undefined,
+  responseUrl: unknown,
   threadTs: string,
   text: string,
   blocks: Record<string, unknown>[],
 ): Promise<boolean> {
   if (isPublicReadOnlyPreview()) return false;
-  if (!responseUrl || !responseUrl.startsWith('https://hooks.slack.com/')) return false;
+  if (!isSlackResponseUrl(responseUrl)) return false;
   try {
     const res = await fetch(responseUrl, {
       method: 'POST',
@@ -266,14 +276,14 @@ export async function replyInThreadViaResponseUrl(
 }
 
 export async function respondToSlackAction(
-  responseUrl: string | undefined,
+  responseUrl: unknown,
   text: string,
   extra: { blocks?: Record<string, unknown>[]; channel?: string; user?: string } = {},
 ): Promise<boolean> {
   if (isPublicReadOnlyPreview()) return false;
   const blocks = extra.blocks ? { blocks: extra.blocks } : {};
   // 1. response_url（Slack が受け付けたか HTTP の状態まで確かめる）。だめなら 2. へ進む（Codex 指摘 SLACK-02）
-  if (responseUrl && responseUrl.startsWith('https://hooks.slack.com/')) {
+  if (isSlackResponseUrl(responseUrl)) {
     try {
       const res = await fetch(responseUrl, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ response_type: 'ephemeral', replace_original: false, text, ...blocks }), signal: AbortSignal.timeout(10000) });
       if (res.ok) return true;

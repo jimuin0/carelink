@@ -284,6 +284,15 @@ export default function AdminInquiriesPage() {
     }
   };
 
+  // 受付番号のリンクで開いた1件も、一覧で手で開いたときと同じく返信履歴を読む
+  // （読まないと返信欄が無効のままになる・Codex 指摘 SLACK-12）。開くのは最初の1回だけ。
+  const focusReplyRequested = useRef<string | null>(null);
+  useEffect(() => {
+    if (!focusId || focusReplyRequested.current === focusId) return;
+    focusReplyRequested.current = focusId;
+    void Promise.resolve().then(() => loadReplyStatus(focusId));
+  });
+
   /**
    * 【2026年7月28日 新設】問い合わせへの返信を CareLink から直接送る。
    * 以前は mailto: リンクで担当者のメールアプリを開いており、返信が担当者個人の
@@ -474,7 +483,7 @@ export default function AdminInquiriesPage() {
       ) : loadError === 'unauthorized' ? (
         <div role="alert" className="bg-white rounded-xl border border-rose-200 p-8 text-center">
           <p className="font-bold">ログインが必要です。</p>
-          <Link href="/auth/login?redirect=%2Fadmin%2Finquiries" className="mt-4 inline-block underline">ログイン画面へ</Link>
+          <Link href={`/auth/login?redirect=${encodeURIComponent(focusId ? `/admin/inquiries?id=${focusId}` : '/admin/inquiries')}`} className="mt-4 inline-block underline">ログイン画面へ</Link>
         </div>
       ) : loadError ? (
         <LoadError onRetry={load} message="問い合わせの読み込みに失敗しました" />

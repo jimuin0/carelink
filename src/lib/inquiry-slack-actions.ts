@@ -194,12 +194,13 @@ const OUTCOME_TEXT: Record<Exclude<ResolveOutcome, 'resolved'>, string> = {
   no_email: 'Slack のメールアドレスを確認できませんでした。問い合わせ管理の画面から処理してください。',
   not_admin: 'この操作は CareLink の運営管理者だけができます（Slack のメールアドレスが運営管理者のアカウントと一致しません）。',
   not_found: 'その問い合わせが見つかりませんでした。',
-  failed: '解決済みにできませんでした。問い合わせ管理の画面から処理してください。',
+  failed: '解決済みにできなかったか、結果を確認できませんでした。問い合わせ管理の画面で状態を確かめてください。',
 };
 
 /** 「解決済みにする」ボタンの処理本体。 */
 export async function resolveInquiryFromSlack(db: DB, payload: ResolvePayload, contactId: string | undefined): Promise<ResolveOutcome> {
-  const outcome = await decide(db, payload, contactId);
+  // 確認や更新の途中で例外になっても、押した本人には失敗を返す（Codex 指摘 SLACK-11）
+  const outcome = await decide(db, payload, contactId).catch((): ResolveOutcome => 'failed');
   const slackUserId = payload.user?.id;
   if (outcome === 'resolved' || outcome === 'test_ok') {
     // 通知の要約（text）は Slack の書式として解釈されるので名前を入れず、名前は plain_text のブロックにだけ入れる（Codex 指摘 SLACK-01）
