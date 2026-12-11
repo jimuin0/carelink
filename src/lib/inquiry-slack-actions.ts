@@ -210,7 +210,8 @@ export async function resolveInquiryFromSlack(db: DB, payload: ResolvePayload, c
     // スレッドに返せたら、押した人だけに見える返事は送らない。返せなかったときだけ押した人に知らせる。
     if (await replyInThread(payload, summary, blocks)) return outcome;
     // ここでも届かなければ respondToSlackAction が記録する（解決自体は監査ログに残っている）
-    await respondToSlackAction(payload.response_url, summary, { blocks: blocks.slice(0, 1), channel: messageLocation(payload)?.channel, user: slackUserId });
+    // 時刻が欠けてスレッドに送れなくても、チャンネルが分かれば本人には届ける（Codex 指摘 SLACK-02）
+    await respondToSlackAction(payload.response_url, summary, { blocks: blocks.slice(0, 1), channel: payload.channel?.id || payload.container?.channel_id, user: slackUserId });
     return outcome;
   }
   // 失敗の理由（権限が無い等）は押した人にだけ返す（チャンネルの全員に出す内容ではないため）

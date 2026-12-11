@@ -445,6 +445,11 @@ describe('resolveInquiryFromSlack', () => {
       expect(ephemeralCalls()).toHaveLength(1);
     });
 
+    test('HTTP が失敗なら本文が ok:true でも届いたとみなさない（Codex 指摘 SLACK-05）', async () => {
+      fetchMock.mockResolvedValue({ ok: false, json: () => Promise.resolve({ ok: true }) });
+      await expect(slack.respondToSlackAction(undefined, 'x', { channel: 'C1', user: 'U1' })).resolves.toBe(false);
+    });
+
     test.each([
       ['Slack が ok:false（no_permission）', () => fetchMock.mockResolvedValue({ ok: true, json: () => Promise.resolve({ ok: false, error: 'no_permission' }) })],
       ['chat.postEphemeral が例外', () => fetchMock.mockRejectedValue(new Error('down'))],
@@ -471,6 +476,18 @@ describe('resolveInquiryFromSlack', () => {
       const { db } = fakeDb({ data: [{ id: ACTOR }], error: null });
       await resolveInquiryFromSlack(db, { user: { id: 'U1' }, container: { channel_id: 'C9', message_ts: '9.9' } }, ID);
       expect((postToSlack as jest.Mock).mock.calls[0][0]).toMatchObject({ channel: 'C9', thread_ts: '9.9' });
+    });
+
+    test.each([
+      ['channel.id', { channel: { id: 'C7' } }],
+      ['container.channel_id', { container: { channel_id: 'C7' } }],
+    ])('時刻が無くスレッドに送れなくても、%s があれば本人に届ける（Codex 指摘 SLACK-02）', async (_name, where) => {
+      slackUser({ profile: { email: 'a@example.invalid' } });
+      const { db } = fakeDb({ data: [{ id: ACTOR }], error: null });
+      await expect(resolveInquiryFromSlack(db, { user: { id: 'U1' }, ...where }, ID)).resolves.toBe('resolved');
+      expect(postToSlack).not.toHaveBeenCalled();
+      const call = fetchMock.mock.calls.find(([url]) => String(url).endsWith('/chat.postEphemeral'));
+      expect(JSON.parse(call[1].body)).toMatchObject({ channel: 'C7', user: 'U1', text: SUMMARY });
     });
 
     test('container がスレッドの中を指していれば、その親に返す', async () => {

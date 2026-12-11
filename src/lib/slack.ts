@@ -263,8 +263,9 @@ export async function respondToSlackAction(
         body: JSON.stringify({ channel: extra.channel, user: extra.user, text, ...blocks }),
         signal: AbortSignal.timeout(10000),
       });
+      // HTTP の成功と Slack の ok の両方がそろったときだけ届いたとみなす（Codex 指摘 SLACK-05）
       const json = await res.json() as { ok?: boolean };
-      if (json.ok) return true;
+      if (res.ok && json.ok) return true;
     } catch {
       // 下で記録する
     }
