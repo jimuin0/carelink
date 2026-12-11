@@ -1,4 +1,6 @@
-/** @jest-environment node */
+/**
+ * @jest-environment @stryker-mutator/jest-runner/jest-env/node
+ */
 import { countModerationBacklog, reportModerationBacklog } from '@/lib/moderation-backlog';
 import { claimOperatorNotice, notifyOperator } from '@/lib/operator-notify';
 

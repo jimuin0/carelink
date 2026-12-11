@@ -1,4 +1,6 @@
-/** @jest-environment node */
+/**
+ * @jest-environment @stryker-mutator/jest-runner/jest-env/node
+ */
 import { notifyPayjpEvent, payjpOperatorNotice } from '@/lib/payjp-operator-notice';
 import { claimOperatorNotice, notifyOperator } from '@/lib/operator-notify';
 

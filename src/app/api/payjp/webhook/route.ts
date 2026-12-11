@@ -54,6 +54,6 @@ export async function POST(request: Request) {
   // 反映は済んでいる。記録だけ失敗した場合も再送で同じ結果になるので 500 で再送させてよい。
   if (doneErr) return serverError('payjp-webhook-log-done', doneErr, ROUTE, 'Log update failed');
   // チャージバック・支払い失敗・解約は運営に知らせる（古い順序で届いたイベントは除く。同じイベントは1回だけ）
-  if (outcome !== 'stale') void runAfterResponse(() => notifyPayjpEvent(admin as never, event));
+  if (outcome !== 'stale') await runAfterResponse(() => notifyPayjpEvent(admin as never, event));
   return NextResponse.json({ received: true, outcome });
 }

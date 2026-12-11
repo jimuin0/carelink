@@ -1,4 +1,6 @@
-/** @jest-environment node */
+/**
+ * @jest-environment @stryker-mutator/jest-runner/jest-env/node
+ */
 import { findStaleListingEvidence, reportStaleListingEvidence } from '@/lib/listing-evidence-backlog';
 import { notifyOperator, claimOperatorNotice } from '@/lib/operator-notify';
 

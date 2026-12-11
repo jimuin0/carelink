@@ -29,7 +29,7 @@ export const POST = withRoute(async request => {
     const facilityId = context.facilityId;
     const documentId = input.data.documentId;
     const documentType = input.data.type;
-    void runAfterResponse(() => notifyListingEvidenceSubmitted(db, { facilityId, documentId, documentType }));
+    await runAfterResponse(() => notifyListingEvidenceSubmitted(db, { facilityId, documentId, documentType }));
   }
   const status = { invalid:400,unverified:403,conflict:409,limit:409,unavailable:503,uploaded:200,upload:200 }[result.state];
   return NextResponse.json(result, { status,headers:noStore });
