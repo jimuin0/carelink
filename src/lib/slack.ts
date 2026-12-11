@@ -117,8 +117,9 @@ export async function postToSlack(opts: SlackPostOptions): Promise<SlackPostResu
         : { ok: false, error: `http_${res.status}` };
     }
 
-    const json = (await res.json()) as { ok: boolean; ts?: string; channel?: string; error?: unknown };
-    if (!json.ok) return { ok: false, error: typeof json.error === 'string' && SAFE_SLACK_ERROR_CODES.has(json.error) ? json.error : 'unknown' };
+    // Slack の ok は真偽値の true だけを成功とみなす（"false"・1 などを成功にしない・Codex 指摘 SLACK-06）
+    const json = (await res.json()) as { ok?: unknown; ts?: string; channel?: string; error?: unknown };
+    if (json.ok !== true) return { ok: false, error: typeof json.error === 'string' && SAFE_SLACK_ERROR_CODES.has(json.error) ? json.error : 'unknown' };
     return { ok: true, ts: json.ts, channel: json.channel };
   } catch {
     return { ok: false, error: 'fetch_failed' };
@@ -220,8 +221,8 @@ export async function getSlackUserEmail(userId: string): Promise<string | null> 
   if (!token) return null;
   try {
     const res = await fetch(`${SLACK_API_BASE}/users.info?user=${encodeURIComponent(userId)}`, { headers: { Authorization: `Bearer ${token}` } });
-    const json = await res.json() as { ok?: boolean; user?: { deleted?: boolean; is_bot?: boolean; profile?: { email?: string } } };
-    if (!json.ok || !json.user || json.user.deleted || json.user.is_bot) return null;
+    const json = await res.json() as { ok?: unknown; user?: { deleted?: boolean; is_bot?: boolean; profile?: { email?: string } } };
+    if (json.ok !== true || !json.user || json.user.deleted || json.user.is_bot) return null;
     const email = json.user.profile?.email?.trim().toLowerCase();
     return email ? email : null;
   } catch {
@@ -264,8 +265,8 @@ export async function respondToSlackAction(
         signal: AbortSignal.timeout(10000),
       });
       // HTTP の成功と Slack の ok の両方がそろったときだけ届いたとみなす（Codex 指摘 SLACK-05）
-      const json = await res.json() as { ok?: boolean };
-      if (res.ok && json.ok) return true;
+      const json = await res.json() as { ok?: unknown };
+      if (res.ok && json.ok === true) return true;
     } catch {
       // 下で記録する
     }

@@ -221,16 +221,18 @@ export async function resolveInquiryFromSlack(db: DB, payload: ResolvePayload, c
 
 /**
  * 元のメッセージから名前を取れなかったとき、問い合わせの名前と受付日を DB から引いて表示を作る（Codex 指摘 SLACK-04）。
- * 引けなければ「このお問い合わせ」。throw しない。
+ * 引けなければ ID の先頭8文字で示す。throw しない。
  */
 async function lookupLabel(db: DB, contactId: string | undefined, outcome: ResolveOutcome): Promise<string> {
   if (outcome !== 'resolved' || !contactId) return 'このお問い合わせ';
+  // 名前を引けなくても、どの問い合わせか管理画面で特定できるよう ID の先頭を出す（Codex 指摘 SLACK-07）
+  const byId = `問い合わせ（ID ${contactId.slice(0, 8)}）`;
   try {
     const { data } = await db.from('contacts').select('name,created_at').eq('id', contactId).maybeSingle();
     const row = data as { name?: string | null; created_at?: string | null } | null;
-    return row ? resolvedInquiryLabel(row.name, row.created_at) : 'このお問い合わせ';
+    return row ? resolvedInquiryLabel(row.name, row.created_at) : byId;
   } catch {
-    return 'このお問い合わせ';
+    return byId;
   }
 }
 

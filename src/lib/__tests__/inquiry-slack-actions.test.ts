@@ -274,6 +274,7 @@ describe('resolveInquiryFromSlack', () => {
 
   test.each([
     ['users.info が失敗', () => slackUser(undefined, false)],
+    ['users.info の ok が真偽値でない（"true"）', () => fetchMock.mockImplementation((url: string) => Promise.resolve({ json: () => Promise.resolve(url.includes('users.info') ? { ok: 'true', user: { profile: { email: 'a@example.invalid' } } } : { ok: true }) }))],
     ['退会済み', () => slackUser({ deleted: true, profile: { email: 'a@example.invalid' } })],
     ['bot', () => slackUser({ is_bot: true, profile: { email: 'a@example.invalid' } })],
     ['メールが空', () => slackUser({ profile: { email: '  ' } })],
@@ -408,13 +409,13 @@ describe('resolveInquiryFromSlack', () => {
       expect(JSON.parse(call[1].body).blocks).toBeUndefined();
     });
 
-    test('元のメッセージの場所が分からなければ、押した人にだけ知らせる（名前が取れなければ「このお問い合わせ」）', async () => {
+    test('元のメッセージの場所が分からなければ、押した人にだけ知らせる（名前が取れなければ ID の先頭で示す）', async () => {
       slackUser({ profile: { email: 'a@example.invalid' } });
       const { db } = fakeDb({ data: [{ id: ACTOR }], error: null });
       await resolveInquiryFromSlack(db, { ...payload, channel: { id: 'C1' } }, ID);
       expect(postToSlack).not.toHaveBeenCalled();
       expect(respondedText()).toBe(SUMMARY);
-      expect(respondedBody().blocks[0].text.text).toBe('✅ このお問い合わせ を解決済みにしました。明日から通知に出ません。');
+      expect(respondedBody().blocks[0].text.text).toBe('✅ 問い合わせ（ID 00000000） を解決済みにしました。明日から通知に出ません。');
     });
 
     test('失敗の理由はスレッドに出さず、押した人にだけ返す', async () => {
@@ -443,6 +444,11 @@ describe('resolveInquiryFromSlack', () => {
       setup();
       await expect(slack.respondToSlackAction(RESPONSE_URL, 'x', { channel: 'C1', user: 'U1' })).resolves.toBe(true);
       expect(ephemeralCalls()).toHaveLength(1);
+    });
+
+    test.each([['"false"'], ['1'], ['{}']])('Slack の ok が真偽値の true でなければ（%s）届いたとみなさない（Codex 指摘 SLACK-06）', async (raw) => {
+      fetchMock.mockResolvedValue({ ok: true, json: () => Promise.resolve({ ok: JSON.parse(raw) }) });
+      await expect(slack.respondToSlackAction(undefined, 'x', { channel: 'C1', user: 'U1' })).resolves.toBe(false);
     });
 
     test('HTTP が失敗なら本文が ok:true でも届いたとみなさない（Codex 指摘 SLACK-05）', async () => {
@@ -519,12 +525,12 @@ describe('resolveInquiryFromSlack', () => {
     test.each([
       ['行が無い', () => Promise.resolve({ data: null, error: null })],
       ['読み取りが例外', () => Promise.reject(new Error('down'))],
-    ])('%s なら「このお問い合わせ」', async (_name, contact) => {
+    ])('%s なら ID の先頭で示す（Codex 指摘 SLACK-07）', async (_name, contact) => {
       slackUser({ profile: { email: 'a@example.invalid' } });
       (postToSlack as jest.Mock).mockResolvedValue({ ok: true });
       const { db } = fakeDb({ data: [{ id: ACTOR }], error: null }, undefined, contact as () => Promise<Result>);
       await resolveInquiryFromSlack(db, { user: { id: 'U1' }, container: { channel_id: 'C9', message_ts: '9.9' } }, ID);
-      expect((postToSlack as jest.Mock).mock.calls[0][0].blocks[0].text.text).toBe('✅ このお問い合わせ を解決済みにしました。明日から通知に出ません。');
+      expect((postToSlack as jest.Mock).mock.calls[0][0].blocks[0].text.text).toBe('✅ 問い合わせ（ID 00000000） を解決済みにしました。明日から通知に出ません。');
     });
 
     test('テストのボタンでは DB を引かない', async () => {

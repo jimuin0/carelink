@@ -453,6 +453,17 @@ describe('postToSlack 追加分岐', () => {
     expect(res.error).toBe('unknown');
   });
 
+  test.each([['"false"'], ['1'], ['{}']])('json.ok が真偽値の true でなければ（%s）失敗として扱う（Codex 指摘 SLACK-06）', async (raw) => {
+    mockFetch.mockResolvedValue(
+      new Response(JSON.stringify({ ok: JSON.parse(raw), ts: '1.2' }), {
+        headers: { 'Content-Type': 'application/json' },
+      })
+    );
+    const res = await postToSlack({ text: 'x' });
+    expect(res.ok).toBe(false);
+    expect(res.error).toBe('unknown');
+  });
+
   test('fetch が非Errorをthrow → "fetch_failed"', async () => {
     mockFetch.mockRejectedValue('string-error');
     const res = await postToSlack({ text: 'x' });
