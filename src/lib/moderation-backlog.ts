@@ -1,5 +1,6 @@
 import type { SupabaseClient } from '@supabase/supabase-js';
-import { claimDailyOperatorReport, notifyOperator } from '@/lib/operator-notify';
+import { enqueueOperatorNotice } from '@/lib/operator-notice-outbox';
+import { jstDay } from '@/lib/listing-evidence-backlog';
 
 /** moderation_queue.content_type の取りうる値（CHECK 制約 moderation_queue_content_type_check と同じ） */
 const TYPES = [
@@ -21,8 +22,8 @@ async function count(db: SupabaseClient, type: string | null): Promise<number> {
 /**
  * 審査待ち（moderation_queue の pending・escalated）を種類ごとに数える。
  * 通報された口コミ、自動検知した怪しい口コミ、医療広告で使えない表現の口コミがここに入る（整理表 7・14・23番）。
- * 行を読んで数えると上限で内訳が欠けるので、種類ごとに件数だけを数える（Codex 指摘 ON-06）。
- * 読めない、又は種類の合計が全体と合わない（制約の外の値がある）ときは例外を投げる（「0件」と取り違えない・ON-07）。
+ * 行を読んで数えると上限で内訳が欠けるので、種類ごとに件数だけを数える。
+ * 読めない、又は種類の合計が全体と合わない（制約の外の値がある）ときは例外を投げる（「0件」と取り違えない）。
  */
 export async function countModerationBacklog(db: SupabaseClient): Promise<{ total: number; byType: { label: string; count: number }[] }> {
   const [total, ...each] = await Promise.all([count(db, null), ...TYPES.map(([type]) => count(db, type))]);
@@ -30,12 +31,11 @@ export async function countModerationBacklog(db: SupabaseClient): Promise<{ tota
   return { total, byType: TYPES.map(([, label], i) => ({ label, count: each[i] })).filter((item) => item.count > 0) };
 }
 
-/** 毎朝1回、審査待ちがあれば運営へ Slack とメールで知らせる。無ければ 'none'、同じ日の2回目は 'already'。 */
-export async function reportModerationBacklog(db: SupabaseClient, now: Date): Promise<number | 'none' | 'already'> {
+/** 毎朝、審査待ちがあれば運営への送信待ちに1日1件だけ積む。積んだ件数（0なら積まない）。 */
+export async function enqueueModerationBacklog(db: SupabaseClient, now: Date): Promise<number> {
   const { total, byType } = await countModerationBacklog(db);
-  if (total === 0) return 'none';
-  if (!(await claimDailyOperatorReport(db, 'moderation', now))) return 'already';
-  await notifyOperator({
+  if (total === 0) return 0;
+  await enqueueOperatorNotice(db, `daily:moderation:${jstDay(now)}`, {
     title: `審査待ちの投稿が${total}件あります（通報・自動検知・表現の確認）`,
     lines: byType.map((item) => ({ label: item.label, value: `${item.count}件` })),
     adminPath: '/admin/moderation',

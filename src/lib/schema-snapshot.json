@@ -1158,6 +1158,13 @@
     "score",
     "user_id"
   ],
+  "operator_notices": [
+    "claimed_at",
+    "created_at",
+    "key",
+    "payload",
+    "sent_at"
+  ],
   "option_catalog": [
     "contact_only",
     "created_at",

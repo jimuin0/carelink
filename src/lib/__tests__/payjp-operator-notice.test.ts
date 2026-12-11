@@ -1,15 +1,10 @@
 /**
  * @jest-environment @stryker-mutator/jest-runner/jest-env/node
  */
-import { notifyPayjpEvent, payjpOperatorNotice } from '@/lib/payjp-operator-notice';
-import { notifyOperator } from '@/lib/operator-notify';
-
-jest.mock('@/lib/operator-notify', () => ({ notifyOperator: jest.fn(async () => ({ slack: true, email: true })) }));
+import { payjpOperatorNotice } from '@/lib/payjp-operator-notice';
 
 const FACILITY = '22222222-2222-4222-8222-222222222222';
 const ev = (type: string, data: Record<string, unknown> = {}, id = 'evnt_1') => ({ id, type, created: 1, data });
-
-beforeEach(() => jest.clearAllMocks());
 
 test('チャージバックは形の正しい支払いIDだけを載せ、確かめる場所は PAY.JP（管理画面のリンクは付けない）', () => {
   expect(payjpOperatorNotice(ev('dispute.created', { charge: 'ch_abc' }))).toEqual({
@@ -46,16 +41,12 @@ test.each(['subscription.renewed', 'charge.succeeded', 'charge.refunded'])('%s �
   expect(payjpOperatorNotice(ev(type))).toBeNull();
 });
 
-test('対象なら送り、対象外は送らない。届かない・例外でも throw しない', async () => {
-  await notifyPayjpEvent(ev('dispute.created', { charge: 'ch_1' }));
-  expect(notifyOperator).toHaveBeenCalledTimes(1);
-  await notifyPayjpEvent(ev('charge.succeeded'));
-  expect(notifyOperator).toHaveBeenCalledTimes(1);
-  const err = jest.spyOn(console, 'error').mockImplementation(() => {});
-  (notifyOperator as jest.Mock).mockResolvedValueOnce({ slack: false, email: false });
-  await notifyPayjpEvent(ev('subscription.paused'));
-  (notifyOperator as jest.Mock).mockRejectedValueOnce(new Error('x'));
-  await expect(notifyPayjpEvent(ev('subscription.paused'))).resolves.toBeUndefined();
-  expect(err).toHaveBeenCalledTimes(2);
-  err.mockRestore();
+test('支払いIDは形の正しい候補を順に探す（無効な charge があっても charge_id を使う）', () => {
+  expect(payjpOperatorNotice(ev('dispute.created', { charge: 'bad', charge_id: 'ch_2' }))!.lines[0].value).toBe('ch_2');
+  expect(payjpOperatorNotice(ev('dispute.created', { charge: { id: 'ch_3' } }))!.lines[0].value).toBe('ch_3');
+});
+
+test('継承したプロパティ名のイベントは対象外', () => {
+  expect(payjpOperatorNotice(ev('constructor'))).toBeNull();
+  expect(payjpOperatorNotice(ev('toString'))).toBeNull();
 });

@@ -1,10 +1,10 @@
 /**
  * @jest-environment @stryker-mutator/jest-runner/jest-env/node
  */
-import { countModerationBacklog, reportModerationBacklog } from '@/lib/moderation-backlog';
-import { claimDailyOperatorReport, notifyOperator } from '@/lib/operator-notify';
+import { countModerationBacklog, enqueueModerationBacklog } from '@/lib/moderation-backlog';
+import { enqueueOperatorNotice } from '@/lib/operator-notice-outbox';
 
-jest.mock('@/lib/operator-notify', () => ({ notifyOperator: jest.fn(async () => ({ slack: true, email: true })), claimDailyOperatorReport: jest.fn(async () => true) }));
+jest.mock('@/lib/operator-notice-outbox', () => ({ enqueueOperatorNotice: jest.fn(async () => undefined) }));
 
 const NOW = new Date('2026-12-12T00:07:00Z');
 /** 種類ごとの件数（null は全体）を返す模擬。値に Error を入れると読み取り失敗にする */
@@ -50,13 +50,19 @@ test.each([
   await expect(countModerationBacklog(fakeDb(counts).db)).rejects.toThrow();
 });
 
-test('0件なら知らせず、あれば1日1回だけ知らせる', async () => {
-  expect(await reportModerationBacklog(fakeDb({ all: 0, review: 0, photo: 0, qa_answer: 0, blog_comment: 0 }).db, NOW)).toBe('none');
-  expect(notifyOperator).not.toHaveBeenCalled();
-  const { db } = fakeDb({ all: 1, review: 0, photo: 0, qa_answer: 0, blog_comment: 1 });
-  expect(await reportModerationBacklog(db, NOW)).toBe(1);
-  expect(claimDailyOperatorReport).toHaveBeenCalledWith(db, 'moderation', NOW);
-  expect(notifyOperator).toHaveBeenCalledWith({ title: '審査待ちの投稿が1件あります（通報・自動検知・表現の確認）', lines: [{ label: 'ブログのコメント', value: '1件' }], adminPath: '/admin/moderation' });
-  (claimDailyOperatorReport as jest.Mock).mockResolvedValueOnce(false);
-  expect(await reportModerationBacklog(db, NOW)).toBe('already');
+test('審査待ちがあれば、その日の鍵で送信待ちに1件積む', async () => {
+  const { db } = fakeDb({ all: 2, review: 1, photo: 0, qa_answer: 1, blog_comment: 0 });
+  expect(await enqueueModerationBacklog(db, NOW)).toBe(2);
+  expect(enqueueOperatorNotice).toHaveBeenCalledWith(db, 'daily:moderation:2026-12-12', {
+    title: expect.stringContaining('2件'),
+    lines: [{ label: '口コミ', value: '1件' }, { label: 'Q&A の回答', value: '1件' }],
+    adminPath: '/admin/moderation',
+  });
+});
+
+test('0件なら積まない。積めなければ例外', async () => {
+  expect(await enqueueModerationBacklog(fakeDb({ all: 0, review: 0, photo: 0, qa_answer: 0, blog_comment: 0 }).db, NOW)).toBe(0);
+  expect(enqueueOperatorNotice).not.toHaveBeenCalled();
+  (enqueueOperatorNotice as jest.Mock).mockRejectedValueOnce(new Error('operator_notice_enqueue_failed'));
+  await expect(enqueueModerationBacklog(fakeDb({ all: 1, review: 1, photo: 0, qa_answer: 0, blog_comment: 0 }).db, NOW)).rejects.toThrow();
 });

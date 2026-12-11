@@ -1,7 +1,7 @@
 /**
  * @jest-environment @stryker-mutator/jest-runner/jest-env/node
  */
-import { claimDailyOperatorReport, notifyOperator } from '@/lib/operator-notify';
+import { notifyOperator } from '@/lib/operator-notify';
 import { postToSlack } from '@/lib/slack';
 import { sendOperatorNotification } from '@/lib/email';
 
@@ -13,13 +13,6 @@ jest.mock('@/lib/email', () => ({ sendOperatorNotification: jest.fn() }));
 
 const slack = postToSlack as jest.Mock;
 const mail = sendOperatorNotification as jest.Mock;
-const NOW = new Date('2026-12-12T00:07:00Z');
-
-function db(opts: { claim?: unknown; claimError?: unknown; claimThrows?: boolean } = {}) {
-  return {
-    rpc: jest.fn(async () => { if (opts.claimThrows) throw new Error('x'); return { data: 'claim' in opts ? opts.claim : false, error: opts.claimError ?? null }; }),
-  } as never;
-}
 
 beforeEach(() => { jest.clearAllMocks(); delete process.env.NEXT_PUBLIC_BASE_URL; slack.mockResolvedValue({ ok: true }); mail.mockResolvedValue(true); });
 
@@ -52,14 +45,4 @@ test('片方が失敗・例外でも結果だけ返す', async () => {
   expect(JSON.stringify(slack.mock.calls[0][0])).toContain('https://carelink-jp.com/admin/x');
   slack.mockRejectedValue(new Error('x')); mail.mockResolvedValue(false);
   expect(await notifyOperator({ title: 't', lines: [], adminPath: '/admin/x' })).toEqual({ slack: false, email: false });
-});
-
-test('毎朝の報告の確保：日本時間の日付ごと・2時間の枠。許可なら true、制限中なら false、壊れていれば通知側に倒す', async () => {
-  const d = db({ claim: false });
-  expect(await claimDailyOperatorReport(d, 'moderation', NOW)).toBe(true);
-  expect((d as unknown as { rpc: jest.Mock }).rpc).toHaveBeenCalledWith('check_rate_limit', { p_key: 'operator-report:moderation:2026-12-12', p_limit: 1, p_window_ms: 7_200_000 });
-  expect(await claimDailyOperatorReport(db({ claim: true }), 'k', NOW)).toBe(false);
-  expect(await claimDailyOperatorReport(db({ claim: 'x' }), 'k', NOW)).toBe(true);
-  expect(await claimDailyOperatorReport(db({ claimError: { message: 'x' } }), 'k', NOW)).toBe(true);
-  expect(await claimDailyOperatorReport(db({ claimThrows: true }), 'k', NOW)).toBe(true);
 });

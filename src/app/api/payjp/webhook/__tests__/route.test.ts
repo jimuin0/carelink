@@ -6,8 +6,12 @@ jest.mock('@/lib/featured-ads-payjp', () => ({
   ...jest.requireActual('@/lib/featured-ads-payjp'),
   applyPayjpEvent: (...a: unknown[]) => mockApply(...a),
 }));
-const mockNotify = jest.fn();
-jest.mock('@/lib/payjp-operator-notice', () => ({ notifyPayjpEvent: (...a: unknown[]) => mockNotify(...a) }));
+const mockEnqueue = jest.fn();
+const mockDeliver = jest.fn();
+jest.mock('@/lib/operator-notice-outbox', () => ({
+  enqueueOperatorNotice: (...a: unknown[]) => mockEnqueue(...a),
+  deliverOperatorNotices: (...a: unknown[]) => mockDeliver(...a),
+}));
 let mockDb: ReturnType<typeof import('@/test-utils/fake-supabase').createFakeSupabase>;
 jest.mock('@/lib/supabase-server', () => ({ createServiceRoleClient: () => mockDb.client }));
 
@@ -37,6 +41,8 @@ beforeEach(() => {
   jest.clearAllMocks();
   process.env = { ...ENV, PAYJP_SECRET_KEY: 'sk_test', PAYJP_WEBHOOK_TOKEN: TOKEN, NEXT_PUBLIC_PAYJP_PUBLIC_KEY: 'pk_test', PAYJP_FEATURED_PLAN_ID: 'pln_1' };
   mockApply.mockResolvedValue('applied');
+  mockEnqueue.mockResolvedValue(undefined);
+  mockDeliver.mockResolvedValue({ sent: 1, failed: 0 });
   db();
 });
 afterAll(() => { process.env = ENV; });
@@ -110,25 +116,40 @@ test.each([
   expect(mockAlert).toHaveBeenCalledWith(tag, expect.anything(), '/api/payjp/webhook');
 });
 
-test('受信を初めて記録できたら、反映の成否や到着順に関係なく運営への通知に回す（Codex 指摘 ON-03）', async () => {
-  db({ insert: { data: [{ event_id: 'evnt_abc' }] } });
-  mockApply.mockRejectedValueOnce(new Error('db down'));
-  const res = await POST(req());
-  expect(res.status).toBe(500);
-  expect(mockNotify).toHaveBeenCalledWith(expect.objectContaining({ id: 'evnt_abc' }));
-  mockNotify.mockClear();
-  db({ insert: { data: [{ event_id: 'evnt_abc' }] } });
-  mockApply.mockResolvedValueOnce('stale');
-  await POST(req());
-  expect(mockNotify).toHaveBeenCalledTimes(1);
+const dispute = { ...body, id: 'evnt_dis', type: 'dispute.created', data: { object: 'dispute', charge: 'ch_1' } };
+
+test('運営に知らせるイベントは、反映の前に送信待ちへ積み、応答後に送る（反映の成否に関係なく・ON-03）', async () => {
+  const order: string[] = [];
+  mockEnqueue.mockImplementationOnce(async () => { order.push('enqueue'); });
+  mockApply.mockImplementation(async () => { order.push('apply'); return 'applied'; });
+  await POST(req({ ...dispute, type: 'subscription.paused', data: { object: 'subscription', id: 'sub_1' } }));
+  expect(order).toEqual(['enqueue', 'apply']);
+  mockApply.mockReset();
+  await POST(req(dispute));
+  expect(mockEnqueue).toHaveBeenCalledWith(mockDb.client, 'payjp:evnt_dis', expect.objectContaining({ title: expect.stringContaining('チャージバック') }));
+  expect(mockDeliver).toHaveBeenCalledWith(mockDb.client, expect.any(Date), ['payjp:evnt_dis']);
 });
 
-test('受信記録が既にある（再送）・並行配信で記録できなかったときは知らせない', async () => {
-  db({ seen: { data: { processed_at: null } } });
-  await POST(req());
-  db({ insert: { data: [] } });
-  await POST(req());
+test('受信記録の応答が空でも、記録済み・未処理の再送でも積む（鍵が同じなので重ならない）', async () => {
   db({ insert: { data: null } });
+  await POST(req(dispute));
+  db({ seen: { data: { processed_at: null } } });
+  await POST(req(dispute));
+  expect(mockEnqueue.mock.calls.map((c) => c[1])).toEqual(['payjp:evnt_dis', 'payjp:evnt_dis']);
+});
+
+test('積めなければ反映せず 500 で再送させる。応答後の送信の失敗は応答に影響しない', async () => {
+  mockEnqueue.mockRejectedValueOnce(new Error('operator_notice_enqueue_failed'));
+  expect((await POST(req(dispute))).status).toBe(500);
+  expect(mockApply).not.toHaveBeenCalled();
+  expect(mockAlert).toHaveBeenCalledWith('payjp-webhook-operator-notice', expect.anything(), '/api/payjp/webhook');
+  mockDeliver.mockRejectedValueOnce(new Error('x'));
+  expect((await POST(req(dispute))).status).toBe(200);
+});
+
+test('対象外のイベント・処理済みのイベントは積まない', async () => {
   await POST(req());
-  expect(mockNotify).not.toHaveBeenCalled();
+  db({ seen: { data: { processed_at: '2026-11-13T00:00:00Z' } } });
+  await POST(req(dispute));
+  expect(mockEnqueue).not.toHaveBeenCalled();
 });

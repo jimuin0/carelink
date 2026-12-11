@@ -4629,6 +4629,30 @@ export type Database = {
           },
         ]
       }
+      operator_notices: {
+        Row: {
+          claimed_at: string | null
+          created_at: string
+          key: string
+          payload: Json
+          sent_at: string | null
+        }
+        Insert: {
+          claimed_at?: string | null
+          created_at?: string
+          key: string
+          payload: Json
+          sent_at?: string | null
+        }
+        Update: {
+          claimed_at?: string | null
+          created_at?: string
+          key?: string
+          payload?: Json
+          sent_at?: string | null
+        }
+        Relationships: []
+      }
       option_catalog: {
         Row: {
           contact_only: boolean

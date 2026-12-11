@@ -1,4 +1,3 @@
-import type { SupabaseClient } from '@supabase/supabase-js';
 import { sendOperatorNotification } from '@/lib/email';
 import { actionsBlock, headerBlock, linkButtonElement, plainTextBlock, postToSlack } from '@/lib/slack';
 
@@ -44,28 +43,4 @@ export async function notifyOperator(notice: OperatorNotice): Promise<{ slack: b
     }).then((ok) => ok === true, () => false),
   ]);
   return { slack, email };
-}
-
-/** 毎朝の報告を出す回（日本時間 9:07 の死活監視）の長さ。この回の中の再実行だけを1回にまとめれば足りる */
-const DAILY_REPORT_WINDOW_MS = 2 * 60 * 60 * 1000;
-
-/**
- * 毎朝の報告を同じ日に1回だけにするための確保。既存の RPC check_rate_limit を使う
- * （TRUE＝制限中・FALSE＝許可。src/lib/inquiry-backlog.ts の claimInquiryBacklogReport と同じ形）。
- *
- * 🔴 使ってよいのは、日本時間 9:07 の回の中だけで確保する毎朝の報告に限る。rate_limit_buckets は
- * 1時間より古い枠を定期的に消し、期間も整数（約24.8日）までしか受け付けないため、
- * 書類1件・イベント1件のような長期間の重複止めには使えない（Codex 指摘 ON-01）。
- * 個々の出来事は、その出来事自体の記録（PAY.JP の受信記録・死活監視の実行記録）で1回にする。
- * 確保の仕組みが壊れているときは通知を出す側に倒す（重複より取りこぼしの方が害が大きい）。
- */
-export async function claimDailyOperatorReport(db: SupabaseClient, name: string, now: Date): Promise<boolean> {
-  const day = new Date(now.getTime() + 9 * 3600_000).toISOString().slice(0, 10);
-  try {
-    const { data, error } = await db.rpc('check_rate_limit', { p_key: `operator-report:${name}:${day}`, p_limit: 1, p_window_ms: DAILY_REPORT_WINDOW_MS });
-    if (error || typeof data !== 'boolean') return true;
-    return !data;
-  } catch {
-    return true;
-  }
 }
