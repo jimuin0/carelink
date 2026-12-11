@@ -15,7 +15,7 @@ import type { createServiceRoleClient } from './supabase-server';
 import { actionsBlock, buttonElement, contextBlock, getSlackUserEmail, headerBlock, linkButtonElement, plainTextBlock, postToSlack, respondToSlackAction } from './slack';
 import { writeAuditLog } from './audit-logger';
 import { canonicalizeEmail } from './email-canonical';
-import { resolvedInquiryLabel } from './inquiry-backlog';
+import { resolvedInquiryLabel } from './inquiry-label';
 
 type DB = ReturnType<typeof createServiceRoleClient>;
 
