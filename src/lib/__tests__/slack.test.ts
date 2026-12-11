@@ -169,6 +169,11 @@ describe('postToSlack', () => {
     expect(res.error).toBe('channel_not_found');
   });
 
+  test.each([['文字列の false', 'false'], ['文字列の true', 'true'], ['数値の 1', 1]])('ok が真偽値でない（%s）応答は失敗にする', async (_l, ok) => {
+    mockFetch.mockResolvedValueOnce(new Response(JSON.stringify({ ok, ts: '1.2' }), { headers: { 'Content-Type': 'application/json' } }));
+    expect((await postToSlack({ text: 'x' })).ok).toBe(false);
+  });
+
   test('HTTP エラーレスポンス → result.error に http_<status>', async () => {
     mockFetch.mockResolvedValueOnce(new Response('', { status: 500 }));
     const res = await postToSlack({ text: 'x' });

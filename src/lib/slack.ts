@@ -117,8 +117,9 @@ export async function postToSlack(opts: SlackPostOptions): Promise<SlackPostResu
         : { ok: false, error: `http_${res.status}` };
     }
 
-    const json = (await res.json()) as { ok: boolean; ts?: string; channel?: string; error?: unknown };
-    if (!json.ok) return { ok: false, error: typeof json.error === 'string' && SAFE_SLACK_ERROR_CODES.has(json.error) ? json.error : 'unknown' };
+    const json = (await res.json()) as { ok: unknown; ts?: string; channel?: string; error?: unknown };
+    // ok は真偽値の true だけを成功にする（文字列の "false" や数値を成功に読み替えない）
+    if (json.ok !== true) return { ok: false, error: typeof json.error === 'string' && SAFE_SLACK_ERROR_CODES.has(json.error) ? json.error : 'unknown' };
     return { ok: true, ts: json.ts, channel: json.channel };
   } catch {
     return { ok: false, error: 'fetch_failed' };

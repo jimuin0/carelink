@@ -19,7 +19,7 @@ const MISSING = { data: null, error: { name: 'StorageApiError', message: 'Object
 
 type Opts = {
   docs?: unknown[]; docsPages?: unknown[][]; docsError?: unknown;
-  profiles?: unknown[]; profilesError?: unknown; approvals?: unknown[]; approvalsCount?: number;
+  profiles?: unknown[]; profilesError?: unknown; approvals?: unknown[]; approvalsCount?: number; approvalsError?: unknown;
   info?: (path: string) => unknown; uploadedAt?: string;
 };
 function fakeDb(o: Opts) {
@@ -39,7 +39,7 @@ function fakeDb(o: Opts) {
       from: (table: string) => table === 'listing_verification_documents'
         ? chain(table, (st) => o.docsError ? { data: null, error: o.docsError } : { data: o.docsPages ? o.docsPages[page++] ?? [] : (st.or ? [] : o.docs ?? []), error: null })
         : table === 'facility_profiles' ? chain(table, () => ({ data: o.profiles ?? [], error: o.profilesError ?? null, count: (o.profiles ?? []).length }))
-        : chain(table, () => ({ data: o.approvals ?? [], error: null, count: o.approvalsCount ?? (o.approvals ?? []).length })),
+        : chain(table, () => ({ data: o.approvals ?? [], error: o.approvalsError ?? null, count: o.approvalsCount ?? (o.approvals ?? []).length })),
       storage: { from: () => ({ info: async (path: string) => (o.info ? o.info(path) : stored(path, o.uploadedAt ?? '2026-12-11T23:00:00Z')) }) },
     } as never,
   };
@@ -82,38 +82,31 @@ describe('loadUploadedListingEvidence', () => {
     expect(calls).toContainEqual(['listing_verification_documents', 'or', `created_at.gt.2026-11-01T00:00:00Z,and(created_at.eq.2026-11-01T00:00:00Z,id.gt.${id(200)})`]);
   });
 
-  test('件数が多すぎるときは黙って打ち切らず例外にする', async () => {
-    const pages = Array.from({ length: 11 }, (_, p) => Array.from({ length: 200 }, (_, i) => doc(p * 200 + i + 1, F1)));
-    await expect(loadUploadedListingEvidence(fakeDb({ docsPages: pages, profiles: [profile(F1, 'A')] }).db)).rejects.toThrow('documents_too_many');
-  });
-
   test('店舗・承認は100件ずつ読み、応答の欠け・余分を見逃さない（ON-04）', async () => {
     const facilities = Array.from({ length: 101 }, (_, i) => `44444444-4444-4444-8444-${String(i).padStart(12, '0')}`);
     const docs = facilities.map((f, i) => doc(i + 1, f));
     const { db, calls } = fakeDb({ docs, profiles: [], info: () => MISSING });
-    // 店舗の応答が何も返らない → 書類ごとの異常
-    expect((await loadUploadedListingEvidence(db)).anomalies).toHaveLength(101);
+    // 店舗の応答が何も返らない → 書類ごとの異常（実物が無い書類は数えない）
+    expect((await loadUploadedListingEvidence(db)).anomalies).toHaveLength(0);
     expect(calls.filter((c) => c[0] === 'facility_profiles' && c[1] === 'in').map((c) => (c[3] as string[]).length)).toEqual([100, 1]);
     // 頼んでいない店舗が返る
-    await expect(loadUploadedListingEvidence(fakeDb({ docs: [doc(1, F1)], profiles: [profile(F2, 'B')] }).db)).rejects.toThrow('facilities_unexpected');
+    expect((await loadUploadedListingEvidence(fakeDb({ docs: [doc(1, F1)], profiles: [profile(F2, 'B')] }).db)).anomalies).toEqual(['facilities_unavailable']);
     // 同じ店舗が2回返る
-    await expect(loadUploadedListingEvidence(fakeDb({ docs: [doc(1, F1)], profiles: [profile(F1, 'A'), profile(F1, 'A')] }).db)).rejects.toThrow();
-    // 承認の応答が件数より少ない（切れた応答・ON-04）
-    await expect(loadUploadedListingEvidence(fakeDb({ docs: [doc(1, F1)], profiles: [profile(F1, 'A')], approvals: [], approvalsCount: 1 }).db)).rejects.toThrow('facilities_truncated');
+    expect((await loadUploadedListingEvidence(fakeDb({ docs: [doc(1, F1)], profiles: [profile(F1, 'A'), profile(F1, 'A')] }).db)).anomalies).toEqual(['facilities_unavailable']);
+    // 承認の応答が件数より少ない（切れた応答・ON-04）→ 承認は分からない扱い
+    const cut = await loadUploadedListingEvidence(fakeDb({ docs: [doc(1, F1)], profiles: [profile(F1, 'A')], approvals: [], approvalsCount: 1 }).db);
+    expect(cut).toEqual({ uploaded: [expect.objectContaining({ approved: null, facilityName: 'A' })], anomalies: ['approvals_unavailable'] });
   });
 
   test.each([
     ['書類を読めない', { docsError: { message: 'x' } }, 'documents_unavailable'],
     ['書類の形が違う', { docs: [{ id: 'x' }] }, undefined],
     ['書類の保存時刻が実在しない日', { docs: [doc(1, F1, '2026-11-31T00:00:00Z')] }, undefined],
-    ['店舗を読めない', { docs: [doc(1, F1)], profilesError: { message: 'x' } }, 'facilities_unavailable'],
-    ['承認の形が違う', { docs: [doc(1, F1)], profiles: [profile(F1, 'A')], approvals: [{ facility_id: F1 }] }, undefined],
   ])('%s ときは例外', async (_l, opts, message) => {
     await expect(loadUploadedListingEvidence(fakeDb(opts as Opts).db)).rejects.toThrow(message);
   });
 
   test.each([
-    ['店舗が無い（実物なしでも0件にしない・ON-07）', { docs: [doc(1, F1)], info: () => MISSING }, 'facility_missing'],
     ['保存先が読めない', { docs: [doc(1, F1)], profiles: [profile(F1, 'A')], info: () => ({ data: null, error: { message: 'boom', status: 500 } }) }, 'storage_unavailable'],
     ['保存先の応答の形が違う', { docs: [doc(1, F1)], profiles: [profile(F1, 'A')], info: () => ({ data: {}, error: null }) }, 'storage_mismatch'],
     ['保存先の日時が実在しない（13月・ON-07）', { docs: [doc(1, F1)], profiles: [profile(F1, 'A')], uploadedAt: '2026-13-01T00:00:00Z' }, 'storage_mismatch'],
@@ -121,8 +114,19 @@ describe('loadUploadedListingEvidence', () => {
     ['置き場が違う', { docs: [doc(1, F1)], profiles: [profile(F1, 'A')], info: (p: string) => ({ data: { ...stored(p, '2026-12-11T00:00:00Z').data, bucketId: 'x' }, error: null }) }, 'storage_mismatch'],
     ['大きさが違う', { docs: [doc(1, F1)], profiles: [profile(F1, 'A')], info: (p: string) => ({ data: { ...stored(p, '2026-12-11T00:00:00Z').data, size: 9 }, error: null }) }, 'storage_mismatch'],
     ['種類が違う', { docs: [doc(1, F1)], profiles: [profile(F1, 'A')], info: (p: string) => ({ data: { ...stored(p, '2026-12-11T00:00:00Z').data, contentType: 'image/png' }, error: null }) }, 'storage_mismatch'],
+    ['保存先の読み取りが例外', { docs: [doc(1, F1)], profiles: [profile(F1, 'A')], info: () => { throw new Error('x'); } }, 'storage_unavailable'],
   ])('%s ときは書類ごとの異常に数え、ほかの書類は止めない', async (_l, opts, anomaly) => {
     expect(await loadUploadedListingEvidence(fakeDb(opts as Opts).db)).toEqual({ uploaded: [], anomalies: [anomaly] });
+  });
+
+  test.each([
+    ['店舗を読めない', { profilesError: { message: 'x' } }, '（店舗名を読めませんでした）', 'facilities_unavailable', false],
+    ['店舗が無い', { profiles: [] }, '（店舗が見つかりません）', 'facility_missing', false],
+    ['承認を読めない', { profiles: [profile(F1, 'A')], approvalsError: { message: 'x' } }, 'A', 'approvals_unavailable', null],
+    ['承認の形が違う', { profiles: [profile(F1, 'A')], approvals: [{ facility_id: F1 }] }, 'A', 'approvals_unavailable', null],
+  ])('%s ときも実物のある書類は返し、異常に数える（ON-02）', async (_l, opts, name, anomaly, approved) => {
+    const result = await loadUploadedListingEvidence(fakeDb({ docs: [doc(1, F1)], ...(opts as Opts) }).db);
+    expect(result).toEqual({ uploaded: [expect.objectContaining({ facilityName: name, approved, identityChanged: false })], anomalies: [anomaly] });
   });
 });
 
@@ -184,7 +188,15 @@ describe('enqueueListingEvidenceNotices', () => {
     });
     await expect(enqueueListingEvidenceNotices(db, NOW, { dailyReport: false })).rejects.toThrow('evidence_anomalies:storage_mismatch');
     expect(enqueueOperatorNotice).toHaveBeenCalledWith(db, `listing-evidence:${id(2)}`, expect.anything());
-    expect(calls).toContainEqual(['listing_verification_documents', 'gte', 'created_at', '2026-12-10T00:07:00.000Z']);
+    expect(calls.some((c) => c[1] === 'gte')).toBe(false);
+  });
+
+  test('登録枠が古くても、保存先の保存時刻が48時間以内なら知らせる。承認を読めなくても提出は知らせる（ON-02）', async () => {
+    const { db } = fakeDb({ docs: [doc(1, F1, '2026-11-01T00:00:00Z')], profiles: [profile(F1, 'A')], approvalsError: { message: 'x' }, uploadedAt: '2026-12-12T00:05:00Z' });
+    await expect(enqueueListingEvidenceNotices(db, NOW, { dailyReport: true })).rejects.toThrow('evidence_anomalies:approvals_unavailable');
+    expect(enqueueOperatorNotice).toHaveBeenCalledWith(db, `listing-evidence:${id(1)}`, expect.anything());
+    // 一部を読めない朝は、確認待ちの報告を積まない（欠けた報告でその日の鍵を埋めない・ON-16）
+    expect(enqueueOperatorNotice).toHaveBeenCalledTimes(1);
   });
 
   test('長い店舗名は40字で切り、10店舗並べても項目の上限に収まる（ON-13）', async () => {
