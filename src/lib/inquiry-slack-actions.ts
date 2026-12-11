@@ -15,6 +15,7 @@ import type { createServiceRoleClient } from './supabase-server';
 import { actionsBlock, buttonElement, contextBlock, getSlackUserEmail, headerBlock, linkButtonElement, plainTextBlock, postToSlack, respondToSlackAction } from './slack';
 import { writeAuditLog } from './audit-logger';
 import { canonicalizeEmail } from './email-canonical';
+import { resolvedInquiryLabel } from './inquiry-backlog';
 
 type DB = ReturnType<typeof createServiceRoleClient>;
 
@@ -137,6 +138,15 @@ export interface ResolvePayload {
   /** ボタンが付いていたメッセージの場所（解決の結果をこのメッセージのスレッドに返す） */
   channel?: { id?: string };
   message?: { ts?: string; thread_ts?: string; blocks?: unknown[] };
+  /** Slack が必ず付ける操作の場所（channel・message が省かれたときに使う・Codex 指摘 SLACK-03） */
+  container?: { channel_id?: string; message_ts?: string; thread_ts?: string };
+}
+
+/** ボタンが付いていた元のメッセージの場所（スレッドの親）。分からなければ null。 */
+function messageLocation(payload: ResolvePayload): { channel: string; ts: string } | null {
+  const channel = payload.channel?.id || payload.container?.channel_id;
+  const ts = payload.message?.thread_ts || payload.container?.thread_ts || payload.message?.ts || payload.container?.message_ts;
+  return channel && ts ? { channel, ts } : null;
 }
 
 const SLACK_USER_ID_RE = /^[UW][A-Z0-9]+$/;
@@ -163,11 +173,10 @@ export function findResolvedLabel(blocks: unknown[] | undefined, contactId: stri
  * 送れなかったときは false（呼び出し側が押した人にだけ返事する）。
  */
 async function replyInThread(payload: ResolvePayload, text: string, blocks: Record<string, unknown>[]): Promise<boolean> {
-  const channel = payload.channel?.id;
-  const ts = payload.message?.thread_ts || payload.message?.ts;
-  if (!channel || !ts) return false;
+  const location = messageLocation(payload);
+  if (!location) return false;
   try {
-    const result = await postToSlack({ channel, thread_ts: ts, text, blocks, unfurl_links: false });
+    const result = await postToSlack({ channel: location.channel, thread_ts: location.ts, text, blocks, unfurl_links: false });
     if (!result.ok) console.error('[inquiry-slack] thread reply failed:', result.error);
     return result.ok;
   } catch {
@@ -194,18 +203,34 @@ export async function resolveInquiryFromSlack(db: DB, payload: ResolvePayload, c
   if (outcome === 'resolved' || outcome === 'test_ok') {
     // 通知の要約（text）は Slack の書式として解釈されるので名前を入れず、名前は plain_text のブロックにだけ入れる（Codex 指摘 SLACK-01）
     const summary = outcome === 'resolved' ? '✅ お問い合わせを解決済みにしました。明日から通知に出ません。' : OUTCOME_TEXT.test_ok;
-    const label = (contactId && findResolvedLabel(payload.message?.blocks, contactId)) || 'このお問い合わせ';
+    const label = (contactId && findResolvedLabel(payload.message?.blocks, contactId)) || await lookupLabel(db, contactId, outcome);
     const blocks: Record<string, unknown>[] = [plainTextBlock(outcome === 'resolved' ? `✅ ${label} を解決済みにしました。明日から通知に出ません。` : OUTCOME_TEXT.test_ok)];
     // 押した人は Slack のユーザー ID の形のときだけメンションで添える（payload の値を書式として解釈させないため）
     if (slackUserId && SLACK_USER_ID_RE.test(slackUserId)) blocks.push(contextBlock([`対応：<@${slackUserId}>`]));
     // スレッドに返せたら、押した人だけに見える返事は送らない。返せなかったときだけ押した人に知らせる。
     if (await replyInThread(payload, summary, blocks)) return outcome;
-    await respondToSlackAction(payload.response_url, summary, { blocks: blocks.slice(0, 1), channel: payload.channel?.id, user: slackUserId });
+    // ここでも届かなければ respondToSlackAction が記録する（解決自体は監査ログに残っている）
+    await respondToSlackAction(payload.response_url, summary, { blocks: blocks.slice(0, 1), channel: messageLocation(payload)?.channel, user: slackUserId });
     return outcome;
   }
   // 失敗の理由（権限が無い等）は押した人にだけ返す（チャンネルの全員に出す内容ではないため）
-  await respondToSlackAction(payload.response_url, OUTCOME_TEXT[outcome], { channel: payload.channel?.id, user: slackUserId });
+  await respondToSlackAction(payload.response_url, OUTCOME_TEXT[outcome], { channel: payload.channel?.id || payload.container?.channel_id, user: slackUserId });
   return outcome;
+}
+
+/**
+ * 元のメッセージから名前を取れなかったとき、問い合わせの名前と受付日を DB から引いて表示を作る（Codex 指摘 SLACK-04）。
+ * 引けなければ「このお問い合わせ」。throw しない。
+ */
+async function lookupLabel(db: DB, contactId: string | undefined, outcome: ResolveOutcome): Promise<string> {
+  if (outcome !== 'resolved' || !contactId) return 'このお問い合わせ';
+  try {
+    const { data } = await db.from('contacts').select('name,created_at').eq('id', contactId).maybeSingle();
+    const row = data as { name?: string | null; created_at?: string | null } | null;
+    return row ? resolvedInquiryLabel(row.name, row.created_at) : 'このお問い合わせ';
+  } catch {
+    return 'このお問い合わせ';
+  }
 }
 
 async function decide(db: DB, payload: ResolvePayload, contactId: string | undefined): Promise<ResolveOutcome> {

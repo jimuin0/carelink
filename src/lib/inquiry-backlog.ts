@@ -154,6 +154,14 @@ function nameLabel(name: string | null | undefined): string {
   return label;
 }
 
+/**
+ * Slack の「解決済みにする」の返信で、元のメッセージから名前を取れなかったときに使う短い表示（例：「池田 拓郎様・9/22受付」）。
+ * 毎朝の通知と同じ規則で名前を整え、同じ伏せ字処理を通す。
+ */
+export function resolvedInquiryLabel(name: string | null | undefined, createdAt: string | null | undefined): string {
+  return redactAlertText(`${nameLabel(name)}・${receivedOn(createdAt)}`);
+}
+
 /** 例：「池田 拓郎様・9/22受付・施設掲載について（オーナー向け）・新着タブ（64日）」 */
 function formatItem(item: BacklogItem): string {
   const days = item.ageDays === Number.MAX_SAFE_INTEGER ? '日時不明' : `${item.ageDays}日`;

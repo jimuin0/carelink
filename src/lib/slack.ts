@@ -235,30 +235,42 @@ export async function getSlackUserEmail(userId: string): Promise<string | null> 
  * response_url が無い・Slack 以外のときは、channel と user が分かれば chat.postEphemeral で本人にだけ返す
  * （Slack の block_actions では response_url は必ず付くとは限らない・Codex 指摘 SLACK-02）。
  * text は通知の要約に使われ Slack の書式として解釈されるので、利用者の入力は blocks（plain_text）にだけ入れる。
+ * 本人に届いたと Slack が答えたら true。どの経路も受け付けられなければ記録して false（throw しない）。
  */
 export async function respondToSlackAction(
   responseUrl: string | undefined,
   text: string,
   extra: { blocks?: Record<string, unknown>[]; channel?: string; user?: string } = {},
-): Promise<void> {
-  if (isPublicReadOnlyPreview()) return;
+): Promise<boolean> {
+  if (isPublicReadOnlyPreview()) return false;
   const blocks = extra.blocks ? { blocks: extra.blocks } : {};
-  try {
-    if (responseUrl && responseUrl.startsWith('https://hooks.slack.com/')) {
-      await fetch(responseUrl, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ response_type: 'ephemeral', replace_original: false, text, ...blocks }) });
-      return;
+  // 1. response_url（Slack が受け付けたか HTTP の状態まで確かめる）。だめなら 2. へ進む（Codex 指摘 SLACK-02）
+  if (responseUrl && responseUrl.startsWith('https://hooks.slack.com/')) {
+    try {
+      const res = await fetch(responseUrl, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ response_type: 'ephemeral', replace_original: false, text, ...blocks }), signal: AbortSignal.timeout(10000) });
+      if (res.ok) return true;
+    } catch {
+      // 2. へ進む
     }
-    const token = process.env.SLACK_BOT_TOKEN;
-    if (!token || !extra.channel || !extra.user) return;
-    await fetch(`${SLACK_API_BASE}/chat.postEphemeral`, {
-      method: 'POST',
-      headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json; charset=utf-8' },
-      body: JSON.stringify({ channel: extra.channel, user: extra.user, text, ...blocks }),
-      signal: AbortSignal.timeout(10000),
-    });
-  } catch {
-    console.error('[slack] respond failed:', 'notification_failure');
   }
+  // 2. chat.postEphemeral（Slack の ok まで確かめる）
+  const token = process.env.SLACK_BOT_TOKEN;
+  if (token && extra.channel && extra.user) {
+    try {
+      const res = await fetch(`${SLACK_API_BASE}/chat.postEphemeral`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json; charset=utf-8' },
+        body: JSON.stringify({ channel: extra.channel, user: extra.user, text, ...blocks }),
+        signal: AbortSignal.timeout(10000),
+      });
+      const json = await res.json() as { ok?: boolean };
+      if (json.ok) return true;
+    } catch {
+      // 下で記録する
+    }
+  }
+  console.error('[slack] respond failed:', 'notification_failure');
+  return false;
 }
 
 // ===== Block Kit ヘルパー（Phase 7b で活用） =====

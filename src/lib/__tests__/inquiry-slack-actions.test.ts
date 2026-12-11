@@ -13,15 +13,20 @@ const RESPONSE_URL = 'https://hooks.slack.com/actions/T/1/abc';
 const URL_ADMIN = 'https://carelink-jp.com/admin/inquiries';
 
 type Result = { data: unknown; error: unknown };
-function fakeDb(lookup: Result, rpc: Result = { data: { resolved_at: '2026-11-27T00:00:00Z' }, error: null }) {
-  const calls: { eq: unknown[][]; rpc: unknown[] } = { eq: [], rpc: [] };
+function fakeDb(lookup: Result, rpc: Result = { data: { resolved_at: '2026-11-27T00:00:00Z' }, error: null }, contact: () => Promise<Result> = () => Promise.resolve({ data: null, error: null })) {
+  const calls: { eq: unknown[][]; rpc: unknown[]; contactEq: unknown[][] } = { eq: [], rpc: [], contactEq: [] };
   const builder = {
     select: () => builder,
     eq: (...args: unknown[]) => { calls.eq.push(args); return builder; },
     limit: () => Promise.resolve(lookup),
   };
+  const contactBuilder = {
+    select: () => contactBuilder,
+    eq: (...args: unknown[]) => { calls.contactEq.push(args); return contactBuilder; },
+    maybeSingle: () => contact(),
+  };
   const db = {
-    from: jest.fn(() => builder),
+    from: jest.fn((table: string) => (table === 'contacts' ? contactBuilder : builder)),
     rpc: jest.fn((...args: unknown[]) => { calls.rpc = args; return Promise.resolve(rpc); }),
   };
   return { db: db as never, calls, raw: db };
@@ -421,16 +426,97 @@ describe('resolveInquiryFromSlack', () => {
     });
   });
 
-  test('respondToSlackAction：トークンが無い・送信が例外でも chat.postEphemeral は throw しない', async () => {
+  describe('respondToSlackAction は Slack が受け付けたかまで確かめ、だめなら次の経路を試す（Codex 指摘 SLACK-02）', () => {
     const slack = jest.requireActual('../slack');
-    delete process.env.SLACK_BOT_TOKEN;
-    await slack.respondToSlackAction(undefined, 'x', { channel: 'C1', user: 'U1' });
-    expect(fetchMock).not.toHaveBeenCalled();
-    process.env.SLACK_BOT_TOKEN = 'xoxb-test';
-    await slack.respondToSlackAction(undefined, 'x', { channel: 'C1' });
-    expect(fetchMock).not.toHaveBeenCalled();
-    fetchMock.mockRejectedValue(new Error('down'));
-    await expect(slack.respondToSlackAction(undefined, 'x', { channel: 'C1', user: 'U1' })).resolves.toBeUndefined();
+    const ephemeralCalls = () => fetchMock.mock.calls.filter(([url]) => String(url).endsWith('/chat.postEphemeral'));
+
+    test('response_url が受け付ければ true で、chat.postEphemeral は呼ばない', async () => {
+      fetchMock.mockResolvedValue({ ok: true, json: () => Promise.resolve({ ok: true }) });
+      await expect(slack.respondToSlackAction(RESPONSE_URL, 'x', { channel: 'C1', user: 'U1' })).resolves.toBe(true);
+      expect(ephemeralCalls()).toHaveLength(0);
+    });
+
+    test.each([
+      ['response_url が HTTP 404', () => fetchMock.mockImplementation((url: string) => Promise.resolve(url === RESPONSE_URL ? { ok: false, json: () => Promise.resolve({}) } : { ok: true, json: () => Promise.resolve({ ok: true }) }))],
+      ['response_url が通信例外', () => fetchMock.mockImplementation((url: string) => (url === RESPONSE_URL ? Promise.reject(new Error('down')) : Promise.resolve({ ok: true, json: () => Promise.resolve({ ok: true }) })))],
+    ])('%s なら chat.postEphemeral で届けて true', async (_name, setup) => {
+      setup();
+      await expect(slack.respondToSlackAction(RESPONSE_URL, 'x', { channel: 'C1', user: 'U1' })).resolves.toBe(true);
+      expect(ephemeralCalls()).toHaveLength(1);
+    });
+
+    test.each([
+      ['Slack が ok:false（no_permission）', () => fetchMock.mockResolvedValue({ ok: true, json: () => Promise.resolve({ ok: false, error: 'no_permission' }) })],
+      ['chat.postEphemeral が例外', () => fetchMock.mockRejectedValue(new Error('down'))],
+    ])('%s なら false を返し、throw しない', async (_name, setup) => {
+      setup();
+      await expect(slack.respondToSlackAction(undefined, 'x', { channel: 'C1', user: 'U1' })).resolves.toBe(false);
+    });
+
+    test('トークン・channel・user のどれかが無ければ送らずに false', async () => {
+      delete process.env.SLACK_BOT_TOKEN;
+      await expect(slack.respondToSlackAction(undefined, 'x', { channel: 'C1', user: 'U1' })).resolves.toBe(false);
+      process.env.SLACK_BOT_TOKEN = 'xoxb-test';
+      await expect(slack.respondToSlackAction(undefined, 'x', { channel: 'C1' })).resolves.toBe(false);
+      await expect(slack.respondToSlackAction(undefined, 'x', { user: 'U1' })).resolves.toBe(false);
+      await expect(slack.respondToSlackAction(undefined, 'x')).resolves.toBe(false);
+      expect(fetchMock).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('元のメッセージの場所と名前が欠けているとき', () => {
+    test('channel・message が省かれても、container の場所でスレッドに返す（Codex 指摘 SLACK-03）', async () => {
+      slackUser({ profile: { email: 'a@example.invalid' } });
+      (postToSlack as jest.Mock).mockResolvedValue({ ok: true });
+      const { db } = fakeDb({ data: [{ id: ACTOR }], error: null });
+      await resolveInquiryFromSlack(db, { user: { id: 'U1' }, container: { channel_id: 'C9', message_ts: '9.9' } }, ID);
+      expect((postToSlack as jest.Mock).mock.calls[0][0]).toMatchObject({ channel: 'C9', thread_ts: '9.9' });
+    });
+
+    test('container がスレッドの中を指していれば、その親に返す', async () => {
+      slackUser({ profile: { email: 'a@example.invalid' } });
+      (postToSlack as jest.Mock).mockResolvedValue({ ok: true });
+      const { db } = fakeDb({ data: [{ id: ACTOR }], error: null });
+      await resolveInquiryFromSlack(db, { user: { id: 'U1' }, container: { channel_id: 'C9', message_ts: '9.9', thread_ts: '8.8' } }, ID);
+      expect((postToSlack as jest.Mock).mock.calls[0][0].thread_ts).toBe('8.8');
+    });
+
+    test('失敗の理由も container の channel で本人に返す', async () => {
+      slackUser({ profile: { email: 'someone@example.invalid' } });
+      fetchMock.mockImplementation((url: string) => Promise.resolve({ ok: true, json: () => Promise.resolve(url.includes('users.info') ? { ok: true, user: { profile: { email: 'someone@example.invalid' } } } : { ok: true }) }));
+      const { db } = fakeDb({ data: [], error: null });
+      await resolveInquiryFromSlack(db, { user: { id: 'U1' }, container: { channel_id: 'C9', message_ts: '9.9' } }, ID);
+      const call = fetchMock.mock.calls.find(([url]) => String(url).endsWith('/chat.postEphemeral'));
+      expect(JSON.parse(call[1].body)).toMatchObject({ channel: 'C9', user: 'U1' });
+    });
+
+    test('blocks が無ければ、DB の名前と受付日を毎朝の通知と同じ規則で出す（Codex 指摘 SLACK-04）', async () => {
+      slackUser({ profile: { email: 'a@example.invalid' } });
+      (postToSlack as jest.Mock).mockResolvedValue({ ok: true });
+      const { db, calls } = fakeDb({ data: [{ id: ACTOR }], error: null }, undefined, () => Promise.resolve({ data: { name: '池田 拓郎', created_at: '2026-09-22T03:00:00Z' }, error: null }));
+      await resolveInquiryFromSlack(db, { user: { id: 'U1' }, container: { channel_id: 'C9', message_ts: '9.9' } }, ID);
+      expect(calls.contactEq).toEqual([['id', ID]]);
+      expect((postToSlack as jest.Mock).mock.calls[0][0].blocks[0].text.text).toBe('✅ 池田 拓郎様・9/22受付 を解決済みにしました。明日から通知に出ません。');
+    });
+
+    test.each([
+      ['行が無い', () => Promise.resolve({ data: null, error: null })],
+      ['読み取りが例外', () => Promise.reject(new Error('down'))],
+    ])('%s なら「このお問い合わせ」', async (_name, contact) => {
+      slackUser({ profile: { email: 'a@example.invalid' } });
+      (postToSlack as jest.Mock).mockResolvedValue({ ok: true });
+      const { db } = fakeDb({ data: [{ id: ACTOR }], error: null }, undefined, contact as () => Promise<Result>);
+      await resolveInquiryFromSlack(db, { user: { id: 'U1' }, container: { channel_id: 'C9', message_ts: '9.9' } }, ID);
+      expect((postToSlack as jest.Mock).mock.calls[0][0].blocks[0].text.text).toBe('✅ このお問い合わせ を解決済みにしました。明日から通知に出ません。');
+    });
+
+    test('テストのボタンでは DB を引かない', async () => {
+      slackUser({ profile: { email: 'a@example.invalid' } });
+      (postToSlack as jest.Mock).mockResolvedValue({ ok: true });
+      const { db, calls } = fakeDb({ data: [{ id: ACTOR }], error: null });
+      await resolveInquiryFromSlack(db, { user: { id: 'U1' }, container: { channel_id: 'C9', message_ts: '9.9' } }, TEST_INQUIRY_ID);
+      expect(calls.contactEq).toEqual([]);
+    });
   });
 
   test('findResolvedLabel は押されたボタンの直前の本文だけを返す', () => {
