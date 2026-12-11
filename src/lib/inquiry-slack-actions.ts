@@ -12,7 +12,7 @@
  *   メールが取れない（users:read.email の権限が無い等）・一致しない・複数一致は、何も変えずに理由だけ返す。
  */
 import type { createServiceRoleClient } from './supabase-server';
-import { actionsBlock, buttonElement, contextBlock, getSlackUserEmail, headerBlock, linkButtonElement, plainTextBlock, postToSlack, respondToSlackAction } from './slack';
+import { actionsBlock, buttonElement, contextBlock, getSlackUserEmail, headerBlock, linkButtonElement, plainTextBlock, postToSlack, replyInThreadViaResponseUrl, respondToSlackAction } from './slack';
 import { writeAuditLog } from './audit-logger';
 import { canonicalizeEmail } from './email-canonical';
 import { resolvedInquiryLabel } from './inquiry-label';
@@ -177,12 +177,13 @@ async function replyInThread(payload: ResolvePayload, text: string, blocks: Reco
   if (!location) return false;
   try {
     const result = await postToSlack({ channel: location.channel, thread_ts: location.ts, text, blocks, unfurl_links: false });
-    if (!result.ok) console.error('[inquiry-slack] thread reply failed:', result.error);
-    return result.ok;
+    if (result.ok) return true;
+    console.error('[inquiry-slack] thread reply failed:', result.error);
   } catch {
     console.error('[inquiry-slack] thread reply failed:', 'notification_failure');
-    return false;
   }
+  // bot が投稿できなくても、response_url ならスレッドに返信できる（Codex 指摘 SLACK-08）
+  return replyInThreadViaResponseUrl(payload.response_url, location.ts, text, blocks);
 }
 
 export type ResolveOutcome = 'resolved' | 'test_ok' | 'invalid' | 'no_email' | 'not_admin' | 'not_found' | 'failed';
@@ -206,17 +207,28 @@ export async function resolveInquiryFromSlack(db: DB, payload: ResolvePayload, c
     const label = (contactId && findResolvedLabel(payload.message?.blocks, contactId)) || await lookupLabel(db, contactId, outcome);
     const blocks: Record<string, unknown>[] = [plainTextBlock(outcome === 'resolved' ? `✅ ${label} を解決済みにしました。明日から通知に出ません。` : OUTCOME_TEXT.test_ok)];
     // 押した人は Slack のユーザー ID の形のときだけメンションで添える（payload の値を書式として解釈させないため）
+    // 名前が伏せ字・同名でも1件に決まるよう、受付番号（ID 全文）で開く管理画面のリンクを必ず添える（Codex 指摘 SLACK-07）。
+    // contactId は UUID の形を確かめた値なので、Slack の書式に入れても利用者の入力は混ざらない
+    const idLine = outcome === 'resolved' && contactId ? inquiryAdminLink(contactId) : null;
+    if (idLine) blocks.push(contextBlock([idLine]));
     if (slackUserId && SLACK_USER_ID_RE.test(slackUserId)) blocks.push(contextBlock([`対応：<@${slackUserId}>`]));
     // スレッドに返せたら、押した人だけに見える返事は送らない。返せなかったときだけ押した人に知らせる。
     if (await replyInThread(payload, summary, blocks)) return outcome;
     // ここでも届かなければ respondToSlackAction が記録する（解決自体は監査ログに残っている）
     // 時刻が欠けてスレッドに送れなくても、チャンネルが分かれば本人には届ける（Codex 指摘 SLACK-02）
-    await respondToSlackAction(payload.response_url, summary, { blocks: blocks.slice(0, 1), channel: payload.channel?.id || payload.container?.channel_id, user: slackUserId });
+    await respondToSlackAction(payload.response_url, summary, { blocks: idLine ? [blocks[0], contextBlock([idLine])] : blocks.slice(0, 1), channel: payload.channel?.id || payload.container?.channel_id, user: slackUserId });
     return outcome;
   }
   // 失敗の理由（権限が無い等）は押した人にだけ返す（チャンネルの全員に出す内容ではないため）
   await respondToSlackAction(payload.response_url, OUTCOME_TEXT[outcome], { channel: payload.channel?.id || payload.container?.channel_id, user: slackUserId });
   return outcome;
+}
+
+/** 受付番号（ID 全文）で1件だけ開く問い合わせ管理画面へのリンク。UUID の形でなければ null。 */
+export function inquiryAdminLink(contactId: string): string | null {
+  if (!UUID_RE.test(contactId)) return null;
+  const base = (process.env.NEXT_PUBLIC_BASE_URL || 'https://carelink-jp.com').replace(/\/+$/, '');
+  return `受付番号 ${contactId}・<${base}/admin/inquiries?id=${contactId}|管理画面で開く>`;
 }
 
 /**

@@ -66,6 +66,8 @@ test('rejects unknown keys, duplicate filters, and malformed cursors', async () 
     '?cursor=bad',
     '?status=invalid',
     `?cursor=${encodeURIComponent('{}')}`,
+    '?id=not-a-uuid',
+    `?id=${id}&id=${id}`,
   ]) {
     const response = await GET(request(query));
     expect(response.status).toBe(400);
@@ -81,6 +83,12 @@ test('passes strict status and microsecond cursor to service-role list, with no-
   expect(response.headers.get('Cache-Control')).toBe('no-store');
   expect(await response.json()).toEqual({ contacts: [], nextCursor: null });
   expect(readAdminInquiryList).toHaveBeenCalledWith({ from: mockAdminFrom }, { status: 'waiting', cursor });
+});
+
+test('passes the inquiry id from the Slack link to the service-role list', async () => {
+  const response = await GET(request(`?status=all&id=${id}`));
+  expect(response.status).toBe(200);
+  expect(readAdminInquiryList).toHaveBeenCalledWith({ from: mockAdminFrom }, { status: 'all', cursor: null, id });
 });
 
 test('rate limiting and list failures remain explicit and private', async () => {

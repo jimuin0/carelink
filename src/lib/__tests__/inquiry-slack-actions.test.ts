@@ -5,7 +5,7 @@ jest.mock('../slack', () => ({ ...jest.requireActual('../slack'), postToSlack: j
 jest.mock('../audit-logger', () => ({ writeAuditLog: jest.fn() }));
 import { postToSlack } from '../slack';
 import { writeAuditLog } from '../audit-logger';
-import { buildInquiryResolveBlocks, findResolvedLabel, postInquiryResolveButtons, postInquiryResolveTestButton, resolveInquiryFromSlack, TEST_INQUIRY_ID, INQUIRY_RESOLVE_ACTION_ID, MAX_BUTTON_ITEMS, RETRY_WAIT_MS, BUTTON_POST_BUDGET_MS } from '../inquiry-slack-actions';
+import { buildInquiryResolveBlocks, findResolvedLabel, inquiryAdminLink, postInquiryResolveButtons, postInquiryResolveTestButton, resolveInquiryFromSlack, TEST_INQUIRY_ID, INQUIRY_RESOLVE_ACTION_ID, MAX_BUTTON_ITEMS, RETRY_WAIT_MS, BUTTON_POST_BUDGET_MS } from '../inquiry-slack-actions';
 
 const ID = '00000000-0000-4000-8000-000000000001';
 const ACTOR = '00000000-0000-4000-8000-0000000000aa';
@@ -333,7 +333,8 @@ describe('resolveInquiryFromSlack', () => {
       expect(opts).toMatchObject({ channel: 'C1', thread_ts: '111.222' });
       expect(opts.text).toBe(SUMMARY);
       expect(opts.blocks[0]).toEqual({ type: 'section', text: { type: 'plain_text', text: '✅ 池田 拓郎様・9/22受付 を解決済みにしました。明日から通知に出ません。', emoji: false } });
-      expect(opts.blocks[1].elements[0].text).toBe('対応：<@U1>');
+      expect(opts.blocks[1].elements[0].text).toBe('受付番号 00000000-0000-4000-8000-000000000001・<https://carelink-jp.com/admin/inquiries?id=00000000-0000-4000-8000-000000000001|管理画面で開く>');
+      expect(opts.blocks[2].elements[0].text).toBe('対応：<@U1>');
       expect(respondedText()).toBeNull();
     });
 
@@ -359,20 +360,43 @@ describe('resolveInquiryFromSlack', () => {
       (postToSlack as jest.Mock).mockResolvedValue({ ok: true });
       const { db } = fakeDb({ data: [{ id: ACTOR }], error: null });
       await resolveInquiryFromSlack(db, { ...inThread, user: { id: '<!channel>' } }, ID);
-      expect((postToSlack as jest.Mock).mock.calls[0][0].blocks).toHaveLength(1);
+      const sent = (postToSlack as jest.Mock).mock.calls[0][0].blocks;
+      expect(sent).toHaveLength(2);
+      expect(sent[1].elements[0].text).toBe('受付番号 00000000-0000-4000-8000-000000000001・<https://carelink-jp.com/admin/inquiries?id=00000000-0000-4000-8000-000000000001|管理画面で開く>');
     });
 
     test.each([
       ['スレッドへの投稿が失敗', { ok: false, error: 'not_in_channel' }],
       ['スレッドへの投稿が例外', new Error('down')],
-    ])('%s したら、押した人にだけ結果を知らせる', async (_name, result) => {
+    ])('%s したら、response_url でスレッドに返し、それも届かなければ押した人にだけ知らせる', async (_name, result) => {
       slackUser({ profile: { email: 'a@example.invalid' } });
       if (result instanceof Error) (postToSlack as jest.Mock).mockRejectedValue(result);
       else (postToSlack as jest.Mock).mockResolvedValue(result);
       const { db } = fakeDb({ data: [{ id: ACTOR }], error: null });
       await expect(resolveInquiryFromSlack(db, inThread, ID)).resolves.toBe('resolved');
-      expect(respondedText()).toBe(SUMMARY);
-      expect(respondedBody().blocks).toEqual([{ type: 'section', text: { type: 'plain_text', text: '✅ 池田 拓郎様・9/22受付 を解決済みにしました。明日から通知に出ません。', emoji: false } }]);
+      const calls = fetchMock.mock.calls.filter(([url]) => url === RESPONSE_URL).map(([, init]) => JSON.parse(init.body));
+      // 1通目：スレッドへ全員に見える返信（Codex 指摘 SLACK-08）。模擬応答は HTTP の成功を返さないので届かない扱い
+      expect(calls[0]).toMatchObject({ response_type: 'in_channel', replace_original: false, thread_ts: '111.222', text: SUMMARY });
+      expect(calls[0].blocks[1].elements[0].text).toBe('受付番号 00000000-0000-4000-8000-000000000001・<https://carelink-jp.com/admin/inquiries?id=00000000-0000-4000-8000-000000000001|管理画面で開く>');
+      // 2通目：押した人だけに。受付番号のリンクも添える（Codex 指摘 SLACK-07）
+      expect(calls[1]).toMatchObject({ response_type: 'ephemeral', text: SUMMARY });
+      expect(calls[1].blocks).toEqual([
+        { type: 'section', text: { type: 'plain_text', text: '✅ 池田 拓郎様・9/22受付 を解決済みにしました。明日から通知に出ません。', emoji: false } },
+        { type: 'context', elements: [{ type: 'mrkdwn', text: '受付番号 00000000-0000-4000-8000-000000000001・<https://carelink-jp.com/admin/inquiries?id=00000000-0000-4000-8000-000000000001|管理画面で開く>' }] },
+      ]);
+    });
+
+    test('bot が投稿できなくても response_url でスレッドに返せたら、押した人だけの返事は送らない（Codex 指摘 SLACK-08）', async () => {
+      slackUser({ profile: { email: 'a@example.invalid' } });
+      (postToSlack as jest.Mock).mockResolvedValue({ ok: false, error: 'not_in_channel' });
+      fetchMock.mockImplementation((url: string) => Promise.resolve(url === RESPONSE_URL
+        ? { ok: true, json: () => Promise.resolve({}) }
+        : { json: () => Promise.resolve(url.includes('users.info') ? { ok: true, user: { profile: { email: 'a@example.invalid' } } } : { ok: true }) }));
+      const { db } = fakeDb({ data: [{ id: ACTOR }], error: null });
+      await expect(resolveInquiryFromSlack(db, inThread, ID)).resolves.toBe('resolved');
+      const calls = fetchMock.mock.calls.filter(([url]) => url === RESPONSE_URL).map(([, init]) => JSON.parse(init.body));
+      expect(calls).toHaveLength(1);
+      expect(calls[0]).toMatchObject({ response_type: 'in_channel', thread_ts: '111.222' });
     });
 
     test('名前に Slack の書式・メンションが書かれていても、書式として解釈される text には入れない（Codex 指摘 SLACK-01）', async () => {
@@ -424,6 +448,64 @@ describe('resolveInquiryFromSlack', () => {
       await expect(resolveInquiryFromSlack(db, inThread, ID)).resolves.toBe('not_admin');
       expect(postToSlack).not.toHaveBeenCalled();
       expect(respondedText()).toContain('運営管理者だけ');
+    });
+  });
+
+  describe('replyInThreadViaResponseUrl（Codex 指摘 SLACK-08）', () => {
+    const slack = jest.requireActual('../slack');
+
+    test('response_url に in_channel・thread_ts つきで送り、HTTP の成功で true', async () => {
+      fetchMock.mockResolvedValue({ ok: true });
+      await expect(slack.replyInThreadViaResponseUrl(RESPONSE_URL, '1.2', 't', [{ type: 'divider' }])).resolves.toBe(true);
+      expect(JSON.parse(fetchMock.mock.calls[0][1].body)).toEqual({ response_type: 'in_channel', replace_original: false, thread_ts: '1.2', text: 't', blocks: [{ type: 'divider' }] });
+    });
+
+    test.each([
+      ['HTTP が失敗', () => fetchMock.mockResolvedValue({ ok: false })],
+      ['通信例外', () => fetchMock.mockRejectedValue(new Error('down'))],
+    ])('%s なら false で throw しない', async (_name, setup) => {
+      setup();
+      await expect(slack.replyInThreadViaResponseUrl(RESPONSE_URL, '1.2', 't', [])).resolves.toBe(false);
+    });
+
+    test.each([[undefined], ['https://evil.example/hook']])('Slack の送り先でない URL（%s）には送らない', async (url) => {
+      await expect(slack.replyInThreadViaResponseUrl(url, '1.2', 't', [])).resolves.toBe(false);
+      expect(fetchMock).not.toHaveBeenCalled();
+    });
+
+    test('公開閲覧専用の Preview では送らない', async () => {
+      const env = process.env.VERCEL_ENV;
+      const key = process.env.SUPABASE_SERVICE_ROLE_KEY;
+      process.env.VERCEL_ENV = 'preview';
+      delete process.env.SUPABASE_SERVICE_ROLE_KEY;
+      try {
+        await expect(slack.replyInThreadViaResponseUrl(RESPONSE_URL, '1.2', 't', [])).resolves.toBe(false);
+        expect(fetchMock).not.toHaveBeenCalled();
+      } finally {
+        if (env === undefined) delete process.env.VERCEL_ENV; else process.env.VERCEL_ENV = env;
+        if (key === undefined) delete process.env.SUPABASE_SERVICE_ROLE_KEY; else process.env.SUPABASE_SERVICE_ROLE_KEY = key;
+      }
+    });
+  });
+
+  describe('inquiryAdminLink（Codex 指摘 SLACK-07）', () => {
+    const original = process.env.NEXT_PUBLIC_BASE_URL;
+    afterEach(() => {
+      if (original === undefined) delete process.env.NEXT_PUBLIC_BASE_URL; else process.env.NEXT_PUBLIC_BASE_URL = original;
+    });
+
+    test('受付番号の全文と、その1件を開くリンクを返す（末尾の / は1つにまとめる）', () => {
+      process.env.NEXT_PUBLIC_BASE_URL = 'https://staging.example.invalid/';
+      expect(inquiryAdminLink(ID)).toBe(`受付番号 ${ID}・<https://staging.example.invalid/admin/inquiries?id=${ID}|管理画面で開く>`);
+    });
+
+    test('UUID の形でなければ null（Slack の書式に任意の文字を入れない）', () => {
+      expect(inquiryAdminLink('<!channel>')).toBeNull();
+    });
+
+    test('先頭8文字が同じでも、リンクは別々になる', () => {
+      const other = '00000000-0000-4000-8000-000000000002';
+      expect(inquiryAdminLink(ID)).not.toBe(inquiryAdminLink(other));
     });
   });
 

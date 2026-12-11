@@ -10,6 +10,8 @@ export const inquiryCursor = z.object({
 export const inquiryListInput = z.object({
   status: z.enum(['all', 'open', 'in_progress', 'waiting', 'resolved', 'closed']).default('open'),
   cursor: inquiryCursor.nullable().default(null),
+  // Slack の返信のリンクから1件だけ開くための受付番号（問い合わせの ID 全文）
+  id: z.uuid().optional(),
 }).strict();
 
 const trafficSource = z.object({

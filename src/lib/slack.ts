@@ -238,6 +238,33 @@ export async function getSlackUserEmail(userId: string): Promise<string | null> 
  * text は通知の要約に使われ Slack の書式として解釈されるので、利用者の入力は blocks（plain_text）にだけ入れる。
  * 本人に届いたと Slack が答えたら true。どの経路も受け付けられなければ記録して false（throw しない）。
  */
+/**
+ * ボタン操作の response_url を使って、元のメッセージのスレッドにチャンネルの全員へ見える返信を送る。
+ * bot がチャンネルに投稿できない（not_in_channel 等）ときでも、response_url は Slack が操作に対して用意した
+ * 送り先なので届く（Codex 指摘 SLACK-08・Slack 公式「Publishing responses in thread」）。
+ * HTTP の成功だけで届いたとみなす（response_url は成功時に本文で ok を返さないため）。
+ */
+export async function replyInThreadViaResponseUrl(
+  responseUrl: string | undefined,
+  threadTs: string,
+  text: string,
+  blocks: Record<string, unknown>[],
+): Promise<boolean> {
+  if (isPublicReadOnlyPreview()) return false;
+  if (!responseUrl || !responseUrl.startsWith('https://hooks.slack.com/')) return false;
+  try {
+    const res = await fetch(responseUrl, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ response_type: 'in_channel', replace_original: false, thread_ts: threadTs, text, blocks }),
+      signal: AbortSignal.timeout(10000),
+    });
+    return res.ok;
+  } catch {
+    return false;
+  }
+}
+
 export async function respondToSlackAction(
   responseUrl: string | undefined,
   text: string,
