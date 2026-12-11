@@ -5,7 +5,7 @@ jest.mock('../slack', () => ({ ...jest.requireActual('../slack'), postToSlack: j
 jest.mock('../audit-logger', () => ({ writeAuditLog: jest.fn() }));
 import { postToSlack } from '../slack';
 import { writeAuditLog } from '../audit-logger';
-import { buildInquiryResolveBlocks, postInquiryResolveButtons, postInquiryResolveTestButton, resolveInquiryFromSlack, TEST_INQUIRY_ID, INQUIRY_RESOLVE_ACTION_ID, MAX_BUTTON_ITEMS, RETRY_WAIT_MS, BUTTON_POST_BUDGET_MS } from '../inquiry-slack-actions';
+import { buildInquiryResolveBlocks, findResolvedLabel, postInquiryResolveButtons, postInquiryResolveTestButton, resolveInquiryFromSlack, TEST_INQUIRY_ID, INQUIRY_RESOLVE_ACTION_ID, MAX_BUTTON_ITEMS, RETRY_WAIT_MS, BUTTON_POST_BUDGET_MS } from '../inquiry-slack-actions';
 
 const ID = '00000000-0000-4000-8000-000000000001';
 const ACTOR = '00000000-0000-4000-8000-0000000000aa';
@@ -310,6 +310,88 @@ describe('resolveInquiryFromSlack', () => {
     const { db } = fakeDb({ data: [{ id: ACTOR }], error: null }, { data: null, error: { code } });
     await expect(resolveInquiryFromSlack(db, payload, ID)).resolves.toBe(expected);
     expect(writeAuditLog).not.toHaveBeenCalled();
+  });
+
+  describe('解決の結果は元のメッセージのスレッドに、対象の名前つきで返す（2026年12月11日 神原さん指示）', () => {
+    const blocks = buildInquiryResolveBlocks([{ id: ID, label: '池田 拓郎様・9/22受付' }, { id: TEST_INQUIRY_ID, label: '別の人' }], URL_ADMIN);
+    const inThread = { ...payload, channel: { id: 'C1' }, message: { ts: '111.222', blocks } };
+
+    test('解決済みにしたら、押したボタンの名前を添えてスレッドに返し、押した人だけの返事は送らない', async () => {
+      slackUser({ profile: { email: 'a@example.invalid' } });
+      (postToSlack as jest.Mock).mockResolvedValue({ ok: true });
+      const { db } = fakeDb({ data: [{ id: ACTOR }], error: null });
+      await expect(resolveInquiryFromSlack(db, inThread, ID)).resolves.toBe('resolved');
+      const opts = (postToSlack as jest.Mock).mock.calls[0][0];
+      expect(opts).toMatchObject({ channel: 'C1', thread_ts: '111.222' });
+      expect(opts.text).toBe('✅ 池田 拓郎様・9/22受付 を解決済みにしました。明日から通知に出ません。');
+      expect(opts.blocks[0]).toEqual({ type: 'section', text: { type: 'plain_text', text: opts.text, emoji: false } });
+      expect(opts.blocks[1].elements[0].text).toBe('対応：<@U1>');
+      expect(respondedText()).toBeNull();
+    });
+
+    test('スレッドの中のボタンなら、そのスレッドの親に返す', async () => {
+      slackUser({ profile: { email: 'a@example.invalid' } });
+      (postToSlack as jest.Mock).mockResolvedValue({ ok: true });
+      const { db } = fakeDb({ data: [{ id: ACTOR }], error: null });
+      await resolveInquiryFromSlack(db, { ...inThread, message: { ts: '333.444', thread_ts: '111.000', blocks } }, ID);
+      expect((postToSlack as jest.Mock).mock.calls[0][0].thread_ts).toBe('111.000');
+    });
+
+    test('テストのボタンもスレッドに返す', async () => {
+      slackUser({ profile: { email: 'a@example.invalid' } });
+      (postToSlack as jest.Mock).mockResolvedValue({ ok: true });
+      const { db } = fakeDb({ data: [{ id: ACTOR }], error: null });
+      await expect(resolveInquiryFromSlack(db, inThread, TEST_INQUIRY_ID)).resolves.toBe('test_ok');
+      expect((postToSlack as jest.Mock).mock.calls[0][0].text).toContain('テスト成功');
+      expect(respondedText()).toBeNull();
+    });
+
+    test('押した人の ID が Slack の形でなければメンションを付けない', async () => {
+      slackUser({ profile: { email: 'a@example.invalid' } });
+      (postToSlack as jest.Mock).mockResolvedValue({ ok: true });
+      const { db } = fakeDb({ data: [{ id: ACTOR }], error: null });
+      await resolveInquiryFromSlack(db, { ...inThread, user: { id: '<!channel>' } }, ID);
+      expect((postToSlack as jest.Mock).mock.calls[0][0].blocks).toHaveLength(1);
+    });
+
+    test.each([
+      ['スレッドへの投稿が失敗', { ok: false, error: 'not_in_channel' }],
+      ['スレッドへの投稿が例外', new Error('down')],
+    ])('%s したら、押した人にだけ結果を知らせる', async (_name, result) => {
+      slackUser({ profile: { email: 'a@example.invalid' } });
+      if (result instanceof Error) (postToSlack as jest.Mock).mockRejectedValue(result);
+      else (postToSlack as jest.Mock).mockResolvedValue(result);
+      const { db } = fakeDb({ data: [{ id: ACTOR }], error: null });
+      await expect(resolveInquiryFromSlack(db, inThread, ID)).resolves.toBe('resolved');
+      expect(respondedText()).toBe('✅ 池田 拓郎様・9/22受付 を解決済みにしました。明日から通知に出ません。');
+    });
+
+    test('元のメッセージの場所が分からなければ、押した人にだけ知らせる（名前が取れなければ「このお問い合わせ」）', async () => {
+      slackUser({ profile: { email: 'a@example.invalid' } });
+      const { db } = fakeDb({ data: [{ id: ACTOR }], error: null });
+      await resolveInquiryFromSlack(db, { ...payload, channel: { id: 'C1' } }, ID);
+      expect(postToSlack).not.toHaveBeenCalled();
+      expect(respondedText()).toBe('✅ このお問い合わせ を解決済みにしました。明日から通知に出ません。');
+    });
+
+    test('失敗の理由はスレッドに出さず、押した人にだけ返す', async () => {
+      slackUser({ profile: { email: 'someone@example.invalid' } });
+      const { db } = fakeDb({ data: [], error: null });
+      await expect(resolveInquiryFromSlack(db, inThread, ID)).resolves.toBe('not_admin');
+      expect(postToSlack).not.toHaveBeenCalled();
+      expect(respondedText()).toContain('運営管理者だけ');
+    });
+  });
+
+  test('findResolvedLabel は押されたボタンの直前の本文だけを返す', () => {
+    const blocks = buildInquiryResolveBlocks([{ id: ID, label: 'Aさん' }], URL_ADMIN);
+    expect(findResolvedLabel(blocks, ID)).toBe('Aさん');
+    expect(findResolvedLabel(blocks, TEST_INQUIRY_ID)).toBeNull();
+    expect(findResolvedLabel(undefined, ID)).toBeNull();
+    expect(findResolvedLabel([{ text: { text: '  ' } }, { type: 'actions', elements: [{ action_id: INQUIRY_RESOLVE_ACTION_ID, value: ID }] }], ID)).toBeNull();
+    expect(findResolvedLabel([null, { type: 'actions', elements: [{ action_id: INQUIRY_RESOLVE_ACTION_ID, value: ID }] }], ID)).toBeNull();
+    expect(findResolvedLabel([{}, null, { type: 'actions' }, { type: 'section' }], ID)).toBeNull();
+    expect(findResolvedLabel([{}, { type: 'actions', elements: [null, { action_id: 'other', value: ID }] }], ID)).toBeNull();
   });
 
   test('response_url が Slack 以外・無しなら返事を送らない／送信失敗でも throw しない', async () => {

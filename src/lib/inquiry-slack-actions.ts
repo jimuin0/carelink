@@ -12,7 +12,7 @@
  *   メールが取れない（users:read.email の権限が無い等）・一致しない・複数一致は、何も変えずに理由だけ返す。
  */
 import type { createServiceRoleClient } from './supabase-server';
-import { actionsBlock, buttonElement, getSlackUserEmail, headerBlock, linkButtonElement, plainTextBlock, postToSlack, respondToSlackAction } from './slack';
+import { actionsBlock, buttonElement, contextBlock, getSlackUserEmail, headerBlock, linkButtonElement, plainTextBlock, postToSlack, respondToSlackAction } from './slack';
 import { writeAuditLog } from './audit-logger';
 import { canonicalizeEmail } from './email-canonical';
 
@@ -134,6 +134,49 @@ export async function postInquiryResolveTestButton(adminUrl: string): Promise<bo
 export interface ResolvePayload {
   user?: { id?: string };
   response_url?: string;
+  /** ボタンが付いていたメッセージの場所（解決の結果をこのメッセージのスレッドに返す） */
+  channel?: { id?: string };
+  message?: { ts?: string; thread_ts?: string; blocks?: unknown[] };
+}
+
+const SLACK_USER_ID_RE = /^[UW][A-Z0-9]+$/;
+
+/**
+ * 押されたボタンの直前に並んでいる本文（「池田 拓郎様・9/22受付・…」）を、元のメッセージから取り出す。
+ * 送るときに伏せ字処理を通した文なので、そのままスレッドに出してよい。見つからなければ null。
+ */
+export function findResolvedLabel(blocks: unknown[] | undefined, contactId: string): string | null {
+  if (!Array.isArray(blocks)) return null;
+  for (let i = 1; i < blocks.length; i += 1) {
+    const block = blocks[i] as { type?: string; elements?: { action_id?: string; value?: string }[] } | null;
+    if (block?.type !== 'actions' || !Array.isArray(block.elements)) continue;
+    if (!block.elements.some((e) => e?.action_id === INQUIRY_RESOLVE_ACTION_ID && e?.value === contactId)) continue;
+    const text = (blocks[i - 1] as { text?: { text?: unknown } } | null)?.text?.text;
+    return typeof text === 'string' && text.trim() ? text : null;
+  }
+  return null;
+}
+
+/**
+ * 解決の結果を、ボタンが付いていた元のメッセージのスレッドに返信する（2026年12月11日 神原さん指示：
+ * 「あなただけに表示されています」の返事は不要で、誰を解決済みにしたかが分かるように）。
+ * 送れなかったときは false（呼び出し側が押した人にだけ返事する）。
+ */
+async function replyInThread(payload: ResolvePayload, text: string, slackUserId: string | undefined): Promise<boolean> {
+  const channel = payload.channel?.id;
+  const ts = payload.message?.thread_ts || payload.message?.ts;
+  if (!channel || !ts) return false;
+  const blocks: Record<string, unknown>[] = [plainTextBlock(text)];
+  // 押した人は Slack のユーザー ID の形のときだけメンションで添える（payload の値を書式として解釈させないため）
+  if (slackUserId && SLACK_USER_ID_RE.test(slackUserId)) blocks.push(contextBlock([`対応：<@${slackUserId}>`]));
+  try {
+    const result = await postToSlack({ channel, thread_ts: ts, text, blocks, unfurl_links: false });
+    if (!result.ok) console.error('[inquiry-slack] thread reply failed:', result.error);
+    return result.ok;
+  } catch {
+    console.error('[inquiry-slack] thread reply failed:', 'notification_failure');
+    return false;
+  }
 }
 
 export type ResolveOutcome = 'resolved' | 'test_ok' | 'invalid' | 'no_email' | 'not_admin' | 'not_found' | 'failed';
@@ -150,7 +193,16 @@ const OUTCOME_TEXT: Record<Exclude<ResolveOutcome, 'resolved'>, string> = {
 /** 「解決済みにする」ボタンの処理本体。 */
 export async function resolveInquiryFromSlack(db: DB, payload: ResolvePayload, contactId: string | undefined): Promise<ResolveOutcome> {
   const outcome = await decide(db, payload, contactId);
-  await respondToSlackAction(payload.response_url, outcome === 'resolved' ? '✅ 解決済みにしました。明日から通知に出ません。' : OUTCOME_TEXT[outcome]);
+  if (outcome === 'resolved' || outcome === 'test_ok') {
+    const label = (contactId && findResolvedLabel(payload.message?.blocks, contactId)) || 'このお問い合わせ';
+    const text = outcome === 'resolved' ? `✅ ${label} を解決済みにしました。明日から通知に出ません。` : OUTCOME_TEXT.test_ok;
+    // スレッドに返せたら、押した人だけに見える返事は送らない。返せなかったときだけ押した人に知らせる。
+    if (await replyInThread(payload, text, payload.user?.id)) return outcome;
+    await respondToSlackAction(payload.response_url, text);
+    return outcome;
+  }
+  // 失敗の理由（権限が無い等）は押した人にだけ返す（チャンネルの全員に出す内容ではないため）
+  await respondToSlackAction(payload.response_url, OUTCOME_TEXT[outcome]);
   return outcome;
 }
 

@@ -39,7 +39,7 @@ interface SlackInteractionPayload {
   user?: { id: string; name: string };
   team?: { id: string; domain: string };
   channel?: { id: string; name: string };
-  message?: { ts: string; thread_ts?: string };
+  message?: { ts: string; thread_ts?: string; blocks?: unknown[] };
   actions?: SlackAction[];
   response_url?: string;
   trigger_id?: string;
