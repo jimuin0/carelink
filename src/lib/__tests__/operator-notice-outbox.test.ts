@@ -74,12 +74,19 @@ describe('deliverOperatorNotices', () => {
   test.each([
     ['読めない', [{ error: { message: 'x' } }], 'operator_notice_read_failed'],
     ['行の形が違う', [{ data: [{ payload: {} }] }], undefined],
-    ['印を付けられない', [{ data: [{ key: 'a', payload: NOTICE }] }, { error: { message: 'x' } }], 'operator_notice_claim_failed'],
-    ['印の応答が空（null）', [{ data: [{ key: 'a', payload: NOTICE }] }, { data: null }], 'operator_notice_claim_failed'],
-    ['印を付けた行が別の鍵（ON-14）', [{ data: [{ key: 'a', payload: NOTICE }] }, { data: [{ key: 'b' }] }], 'operator_notice_claim_mismatch'],
-    ['印を付けた行が2行', [{ data: [{ key: 'a', payload: NOTICE }] }, { data: [{ key: 'a' }, { key: 'a' }] }], 'operator_notice_claim_mismatch'],
-    ['送信済みにできない', [{ data: [{ key: 'a', payload: NOTICE }] }, { data: [{ key: 'a' }] }, { error: { message: 'x' } }], 'operator_notice_mark_failed'],
   ])('%s ときは例外', async (_l, steps, message) => {
     await expect(deliverOperatorNotices(fakeDb(steps as Step[]).db, NOW)).rejects.toThrow(message);
+  });
+
+  test.each([
+    ['印を付けられない', [{ error: { message: 'x' } }]],
+    ['印の応答が空（null）', [{ data: null }]],
+    ['印を付けた行が別の鍵（ON-14）', [{ data: [{ key: 'b' }] }]],
+    ['印を付けた行が2行', [{ data: [{ key: 'a' }, { key: 'a' }] }]],
+    ['送信済みにできない', [{ data: [{ key: 'a' }] }, { error: { message: 'x' } }]],
+  ])('%s 行は失敗に数え、次の行を送る（1行が後ろを塞がない・ON-12）', async (_l, firstRow) => {
+    const rows = { data: [{ key: 'a', payload: NOTICE }, { key: 'c', payload: NOTICE }] };
+    const second = [{ data: [{ key: 'c' }] }, {}];
+    expect(await deliverOperatorNotices(fakeDb([rows, ...(firstRow as Step[]), ...second]).db, NOW)).toEqual({ sent: 1, failed: 1 });
   });
 });

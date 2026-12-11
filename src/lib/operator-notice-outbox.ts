@@ -55,18 +55,19 @@ export async function deliverOperatorNotices(db: SupabaseClient, now: Date, keys
   for (const row of rows) {
     const claim = await db.from('operator_notices').update({ claimed_at: now.toISOString() })
       .eq('key', row.key).is('sent_at', null).or(`claimed_at.is.null,claimed_at.lt.${staleClaim}`).select('key');
-    if (claim.error || !Array.isArray(claim.data)) throw new Error('operator_notice_claim_failed');
+    // 印を付けられない・結果が合わない行は失敗に数えて次の行へ進む（1行が後ろを塞がない・Codex 指摘 ON-12）
+    if (claim.error || !Array.isArray(claim.data)) { result.failed += 1; continue; }
     if (claim.data.length === 0) continue; // ほかの回が送っている
     // 印を付けた行がこの鍵の1行でなければ、書き込みの結果を信じない（Codex 指摘 ON-14）
     const claimed = z.array(z.object({ key: z.literal(row.key) })).length(1).safeParse(claim.data);
-    if (!claimed.success) throw new Error('operator_notice_claim_mismatch');
+    if (!claimed.success) { result.failed += 1; continue; }
     const payload = payloadSchema.safeParse(row.payload);
     if (!payload.success) { result.failed += 1; continue; }
     const sent = await notifyOperator(payload.data as OperatorNotice);
     if (!sent.slack && !sent.email) { result.failed += 1; continue; }
     const done = await db.from('operator_notices').update({ sent_at: new Date().toISOString() }).eq('key', row.key);
     // 送れたのに送信済みにできなかったときは、印の期限後に重ねて送ることがある（取りこぼしより重複を選ぶ）
-    if (done.error) throw new Error('operator_notice_mark_failed');
+    if (done.error) { result.failed += 1; continue; }
     result.sent += 1;
   }
   return result;

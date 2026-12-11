@@ -14,7 +14,7 @@ jest.mock('@/lib/email', () => ({ sendOperatorNotification: jest.fn() }));
 const slack = postToSlack as jest.Mock;
 const mail = sendOperatorNotification as jest.Mock;
 
-beforeEach(() => { jest.clearAllMocks(); delete process.env.NEXT_PUBLIC_BASE_URL; slack.mockResolvedValue({ ok: true, ts: '1.2' }); mail.mockResolvedValue(true); });
+beforeEach(() => { jest.clearAllMocks(); delete process.env.NEXT_PUBLIC_BASE_URL; slack.mockResolvedValue({ ok: true, ts: '1700000000.000100' }); mail.mockResolvedValue(true); });
 
 test('Slack は見出しと平文で送り、店舗名の「*」などを書式として解釈させない（Codex 指摘 ON-08）', async () => {
   process.env.NEXT_PUBLIC_BASE_URL = 'https://example.test/';
@@ -51,6 +51,8 @@ test.each([
   ['ok が文字列', { ok: 'false', ts: '1.2' }],
   ['ts が無い', { ok: true }],
   ['ts が空', { ok: true, ts: '' }],
+  ['ts が空白', { ok: true, ts: ' ' }],
+  ['ts が時刻の形でない', { ok: true, ts: 'abc' }],
 ])('Slack の受付の印が無い（%s）ときは届いていない扱い（Codex 指摘 ON-15）', async (_l, result) => {
   slack.mockResolvedValue(result);
   expect((await notifyOperator({ title: 't', lines: [] })).slack).toBe(false);

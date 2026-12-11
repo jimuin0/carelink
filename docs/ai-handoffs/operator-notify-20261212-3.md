@@ -58,7 +58,56 @@
 
 必須：`npx jest src/lib/__tests__/slack.test.ts src/lib/__tests__/email.test.ts src/lib/__tests__/operator-notice-outbox.test.ts src/lib/__tests__/strict-iso-date.test.ts src/lib/__tests__/operator-notify.test.ts src/lib/__tests__/listing-evidence-backlog.test.ts src/lib/__tests__/moderation-backlog.test.ts src/lib/__tests__/payjp-operator-notice.test.ts src/app/api/cron/cron-heartbeat src/app/api/payjp`
 
-手元の全体検査（tsc・lint・lint:debt・test:coverage:ci）は 927 スイート・19,951 件合格。スキーマの期待値は postgis/postgis:17-3.5 に migration を全部当てて作り、当て直した結果と一致することを確かめた。
+手元の全体検査（tsc・lint・lint:debt・test:coverage:ci）は 927 スイート・19,958 件合格。スキーマの期待値は postgis/postgis:17-3.5 に migration を全部当てて作り、当て直した結果と一致することを確かめた。
 
 実際の Slack・メール・PAY.JP・本番には送らないこと。秘密値を出力に書かないこと。実 DB を使う試験・initdb は流さないこと。
 
+
+## Claude経由のCodex判定（2026-12-12T02:23:14+09:00・e4431e0deaf1）
+
+- 判定（codex-review の台帳）: 不合格
+- 検査の種類・モデル・深さ: 全体・gpt-6.2-sol・high
+- 対象SHA: `e4431e0deaf1a7269f47238fa91169e46c7d452d`
+
+Codex の最終出力（全文）:
+
+````text
+{
+  "verdict": "fail",
+  "target_sha": "e4431e0deaf1a7269f47238fa91169e46c7d452d",
+  "summary": "必須試験288件はすべて通過し、分岐網羅率は100%でした。独立試験で、正常な書類や後続の通知が処理されないこと、欠けた朝の報告が確定すること、不正な受付応答で通知が送信済みになることを再現しました。",
+  "scope": "比較元66700930f77d5b58026f936df3513c104d2d0015からの全30ファイルを、受け渡し記録の依頼・方式・全合格基準に照合し、ON-01〜ON-16を再検査しました。書類受付と保存先、朝の集計、PAY.JPの受信と反映、通知の登録・再送・表示、移行SQLと権限を確認しました。同一キーの重複防止、PAY.JP受信記録の失敗時の先行登録、保存先が明示的な異常を返した朝の日次登録抑止、送信先が50件連続で失敗した後の51件目の優先処理、Slackの真偽値以外のokの拒否を確認しました。必須Jestは10スイート288件、周辺回帰を含め18スイート351件が通過しました。独立の模擬試験18件は7件が通過し、11件で基準違反を再現しました。TypeScript、ESLint、React Compiler負債検査、cron時刻表の試験6件、移行SQLとスキーマ定義の静的照合は通過しました。全体Jestは19,951件中19,946件が通過し、分岐15,834/15,834を確認しました。既存5件はローカルHTTP待受が環境に拒否されて失敗しました。git diff --checkでは受け渡し文書末尾の空行1件を検出しました。追跡ファイルの変更、実DBでの移行検証、外部通信、実送信、本番操作はありません。",
+  "findings": [
+    {
+      "id": "ON-02",
+      "kind": "通知漏れ",
+      "severity": "high",
+      "detail": "src/lib/listing-evidence-backlog.ts:53、:108–112、:168–174。正常な書類と同じページに、実在しない登録日時またはnullの保存パスを持つ書類が1件あると、ページ全体の検証で止まり、正常な書類も0件登録でした。承認の読み取りや別の書類の保存先が応答待ちの間も、正常な書類の保存先が応答済みでも登録に進みません。最初の書類の通知登録だけが書き込みエラーになる試験では、後続の正常な書類と、材料をすべて取得できた朝の報告も登録されませんでした。"
+    },
+    {
+      "id": "ON-07",
+      "kind": "異常入力の処理",
+      "severity": "medium",
+      "detail": "src/lib/listing-evidence-backlog.ts:115–124。店舗応答に要求した店舗が欠け、保存先が実物なしの404を返すと、店舗の欠落を調べる前に処理を終えます。模擬応答では例外が発生せず、提出0件・確認待ち0件で正常終了しました。過去の指摘と同じ条件で、店舗の読み取り異常が死活監視のerrorに届きません。"
+    },
+    {
+      "id": "ON-12",
+      "kind": "通知漏れ",
+      "severity": "high",
+      "detail": "src/lib/operator-notice-outbox.ts:55–62。送信候補の先頭1件だけで送信中の印の書き込みが失敗すると、そこで処理全体が終了します。2件目は送信可能な条件でも一度も試行されませんでした。30分後の再実行でも、印が付かなかった先頭の行で同じエラーが起き、2件目は未送信のままでした。"
+    },
+    {
+      "id": "ON-15",
+      "kind": "異常入力の処理",
+      "severity": "high",
+      "detail": "src/lib/operator-notify.ts:40–41、src/lib/email.ts:314–316。Slackはokが真偽値のtrueでも、投稿時刻が空白1文字または時刻形式を満たさない文字列なら受付を確認できません。Resendの受付IDが空白1文字の場合も同様です。もう一方の送信先を失敗させた3試験で、いずれも送信済みが記録され、再送対象から外れました。"
+    },
+    {
+      "id": "ON-16",
+      "kind": "集計誤り",
+      "severity": "high",
+      "detail": "src/lib/listing-evidence-backlog.ts:48–57、:178–188。書類の取得は応答件数を照合せず、200行未満のページを全件取得済みと判定します。応答の件数情報が全2件を示し、本文に確認待ちの書類が1件だけある模擬応答で、1店舗の朝の報告がその日のキーに登録されました。復旧後に同じ朝の処理を実行しても、同一キーの重複防止により欠けた報告が残ります。"
+    }
+  ]
+}
+````

@@ -18,7 +18,7 @@ const stored = (path: string, createdAt: string) => ({ data: { name: path, bucke
 const MISSING = { data: null, error: { name: 'StorageApiError', message: 'Object not found', status: 404, statusCode: '404' } };
 
 type Opts = {
-  docs?: unknown[]; docsPages?: unknown[][]; docsError?: unknown;
+  docs?: unknown[]; docsPages?: unknown[][]; docsError?: unknown; docsCount?: number | null;
   profiles?: unknown[]; profilesError?: unknown; approvals?: unknown[]; approvalsCount?: number; approvalsError?: unknown;
   info?: (path: string) => unknown; uploadedAt?: string;
 };
@@ -37,7 +37,7 @@ function fakeDb(o: Opts) {
     calls,
     db: {
       from: (table: string) => table === 'listing_verification_documents'
-        ? chain(table, (st) => o.docsError ? { data: null, error: o.docsError } : { data: o.docsPages ? o.docsPages[page++] ?? [] : (st.or ? [] : o.docs ?? []), error: null })
+        ? chain(table, (st) => o.docsError ? { data: null, error: o.docsError } : { data: o.docsPages ? o.docsPages[page++] ?? [] : (st.or ? [] : o.docs ?? []), error: null, count: o.docsCount !== undefined ? o.docsCount : (o.docsPages ? o.docsPages.flat().length : (o.docs ?? []).length) })
         : table === 'facility_profiles' ? chain(table, () => ({ data: o.profiles ?? [], error: o.profilesError ?? null, count: (o.profiles ?? []).length }))
         : chain(table, () => ({ data: o.approvals ?? [], error: o.approvalsError ?? null, count: o.approvalsCount ?? (o.approvals ?? []).length })),
       storage: { from: () => ({ info: async (path: string) => (o.info ? o.info(path) : stored(path, o.uploadedAt ?? '2026-12-11T23:00:00Z')) }) },
@@ -86,8 +86,8 @@ describe('loadUploadedListingEvidence', () => {
     const facilities = Array.from({ length: 101 }, (_, i) => `44444444-4444-4444-8444-${String(i).padStart(12, '0')}`);
     const docs = facilities.map((f, i) => doc(i + 1, f));
     const { db, calls } = fakeDb({ docs, profiles: [], info: () => MISSING });
-    // 店舗の応答が何も返らない → 書類ごとの異常（実物が無い書類は数えない）
-    expect((await loadUploadedListingEvidence(db)).anomalies).toHaveLength(0);
+    // 店舗の応答が何も返らない → 書類ごとに店舗の欠けを数える（ON-07）
+    expect((await loadUploadedListingEvidence(db)).anomalies).toHaveLength(101);
     expect(calls.filter((c) => c[0] === 'facility_profiles' && c[1] === 'in').map((c) => (c[3] as string[]).length)).toEqual([100, 1]);
     // 頼んでいない店舗が返る
     expect((await loadUploadedListingEvidence(fakeDb({ docs: [doc(1, F1)], profiles: [profile(F2, 'B')] }).db)).anomalies).toEqual(['facilities_unavailable']);
@@ -100,8 +100,8 @@ describe('loadUploadedListingEvidence', () => {
 
   test.each([
     ['書類を読めない', { docsError: { message: 'x' } }, 'documents_unavailable'],
-    ['書類の形が違う', { docs: [{ id: 'x' }] }, undefined],
-    ['書類の保存時刻が実在しない日', { docs: [doc(1, F1, '2026-11-31T00:00:00Z')] }, undefined],
+    ['件数が分からない', { docs: [doc(1, F1)], docsCount: null }, 'documents_count_unavailable'],
+    ['件数より行が少ない（切れた応答・ON-16）', { docs: [doc(1, F1)], docsCount: 2 }, 'documents_truncated'],
   ])('%s ときは例外', async (_l, opts, message) => {
     await expect(loadUploadedListingEvidence(fakeDb(opts as Opts).db)).rejects.toThrow(message);
   });
@@ -117,6 +117,25 @@ describe('loadUploadedListingEvidence', () => {
     ['保存先の読み取りが例外', { docs: [doc(1, F1)], profiles: [profile(F1, 'A')], info: () => { throw new Error('x'); } }, 'storage_unavailable'],
   ])('%s ときは書類ごとの異常に数え、ほかの書類は止めない', async (_l, opts, anomaly) => {
     expect(await loadUploadedListingEvidence(fakeDb(opts as Opts).db)).toEqual({ uploaded: [], anomalies: [anomaly] });
+  });
+
+  test('形の合わない書類だけを異常に数え、同じページの正常な書類は使う（ON-02）', async () => {
+    const bad = [{ ...doc(2, F1), created_at: '2026-11-31T00:00:00Z' }, { ...doc(3, F1), object_path: null }];
+    const result = await loadUploadedListingEvidence(fakeDb({ docs: [doc(1, F1), ...bad], profiles: [profile(F1, 'A')] }).db);
+    expect(result.uploaded.map((u) => u.documentId)).toEqual([id(1)]);
+    expect(result.anomalies).toEqual(['document_invalid', 'document_invalid']);
+  });
+
+  test('店舗が欠け、実物が無い登録枠でも、店舗の欠けを異常に数える（ON-07）', async () => {
+    expect(await loadUploadedListingEvidence(fakeDb({ docs: [doc(1, F1)], profiles: [], info: () => MISSING }).db)).toEqual({ uploaded: [], anomalies: ['facility_missing'] });
+  });
+
+  test('応答の来ない読み取りは打ち切って異常に数える', async () => {
+    jest.useFakeTimers();
+    const pending = loadUploadedListingEvidence(fakeDb({ docs: [doc(1, F1)], profiles: [profile(F1, 'A')], info: () => new Promise(() => {}) }).db);
+    await jest.advanceTimersByTimeAsync(10_000);
+    expect(await pending).toEqual({ uploaded: [], anomalies: ['storage_unavailable'] });
+    jest.useRealTimers();
   });
 
   test.each([
@@ -207,6 +226,20 @@ describe('enqueueListingEvidenceNotices', () => {
     const value = (enqueueOperatorNotice as jest.Mock).mock.calls.at(-1)![2].lines[0].value as string;
     expect(value.length).toBeLessThanOrEqual(2000);
     expect(value).toContain(`${'あ'.repeat(40)}…（店舗ID`);
+  });
+
+  test('1件を積めなくても、残りの書類と朝の報告は積んでから失敗にする（ON-02）', async () => {
+    (enqueueOperatorNotice as jest.Mock).mockRejectedValueOnce(new Error('x'));
+    const { db } = fakeDb({ docs: [doc(1, F1), doc(2, F2), doc(3, F2)], profiles: [profile(F1, 'A'), profile(F2, 'B')],
+      info: (p) => stored(p, p.includes(id(3)) ? '2026-12-01T00:00:00Z' : '2026-12-11T23:00:00Z') });
+    await expect(enqueueListingEvidenceNotices(db, NOW, { dailyReport: true })).rejects.toThrow('evidence_anomalies:enqueue_failed');
+    expect((enqueueOperatorNotice as jest.Mock).mock.calls.map((c) => c[1])).toEqual([`listing-evidence:${id(1)}`, `listing-evidence:${id(2)}`, 'daily:listing-evidence:2026-12-12']);
+  });
+
+  test('朝の報告を積めなければ失敗にする', async () => {
+    (enqueueOperatorNotice as jest.Mock).mockRejectedValueOnce(new Error('x'));
+    const { db } = fakeDb({ docs: [doc(1, F1)], profiles: [profile(F1, 'A')], uploadedAt: '2026-12-01T00:00:00Z' });
+    await expect(enqueueListingEvidenceNotices(db, NOW, { dailyReport: true })).rejects.toThrow('evidence_anomalies:enqueue_failed');
   });
 
   test('読めない・積めないときは例外（黙って0件にしない）', async () => {

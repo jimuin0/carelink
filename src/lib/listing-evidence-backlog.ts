@@ -41,18 +41,46 @@ export type UploadedEvidence = {
   identityChanged: boolean;
 };
 
-async function readDocuments(db: SupabaseClient) {
-  const rows: z.infer<typeof documentRow>[] = [];
+const cursorRow = z.object({ id: z.string(), created_at: z.string() }).passthrough();
+type DocumentRow = z.infer<typeof documentRow>;
+
+/** 1回の読み取りを一定時間で打ち切る（応答待ちのまま、ほかの判定を止めない） */
+const READ_TIMEOUT_MS = 10_000;
+function withTimeout<T>(work: PromiseLike<T>): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  return Promise.race([
+    Promise.resolve(work),
+    new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new Error('timeout')), READ_TIMEOUT_MS); }),
+  ]).finally(() => clearTimeout(timer));
+}
+
+/**
+ * 書類を全件読む。形の合わない行は異常に数えて飛ばし、ほかの行は使う。
+ * 件数（count exact）と読めた行数が合わなければ例外（途中で切れた応答を全件と取り違えない・Codex 指摘 ON-16）。
+ */
+async function readDocuments(db: SupabaseClient, anomalies: string[]): Promise<DocumentRow[]> {
+  const rows: DocumentRow[] = [];
+  let seen = 0;
+  let total: number | null = null;
   let cursor: { time: string; id: string } | null = null;
   for (;;) {
-    let query = db.from('listing_verification_documents').select('id,facility_id,object_path,created_at,mime_type,byte_size')
+    let query = db.from('listing_verification_documents').select('id,facility_id,object_path,created_at,mime_type,byte_size', { count: 'exact' })
       .order('created_at', { ascending: true }).order('id', { ascending: true }).limit(PAGE);
     if (cursor) query = query.or(`created_at.gt.${cursor.time},and(created_at.eq.${cursor.time},id.gt.${cursor.id})`);
-    const { data, error } = await query;
+    const { data, error, count } = await withTimeout(query);
     if (error) throw new Error('documents_unavailable');
-    const page = z.array(documentRow).max(PAGE).parse(data);
-    rows.push(...page);
-    if (page.length < PAGE) return rows;
+    if (typeof count !== 'number') throw new Error('documents_count_unavailable');
+    if (total === null) total = count;
+    const page = z.array(cursorRow).max(PAGE).parse(data);
+    seen += page.length;
+    for (const raw of page) {
+      const row = documentRow.safeParse(raw);
+      if (row.success) rows.push(row.data); else anomalies.push('document_invalid');
+    }
+    if (page.length < PAGE) {
+      if (seen !== total) throw new Error('documents_truncated');
+      return rows;
+    }
     const last = page[page.length - 1];
     cursor = { time: last.created_at, id: last.id };
   }
@@ -65,7 +93,7 @@ async function readByFacility<T extends { facility_id?: string; id?: string }>(
   const found = new Map<string, T>();
   for (let i = 0; i < ids.length; i += ID_CHUNK) {
     const chunk = ids.slice(i, i + ID_CHUNK);
-    const { data, error, count } = await read(chunk);
+    const { data, error, count } = await withTimeout(read(chunk));
     if (error) throw new Error('facilities_unavailable');
     const rows = z.array(schema).max(chunk.length).parse(data);
     // 応答の本文が件数どおりか（途中で切れた応答を「承認が無い」と取り違えない）
@@ -101,17 +129,20 @@ export type EvidenceScan = { uploaded: UploadedEvidence[]; anomalies: string[] }
  * 書類の表そのものを読めないときだけ例外。
  */
 export async function loadUploadedListingEvidence(db: SupabaseClient): Promise<EvidenceScan> {
-  const docs = await readDocuments(db);
   const anomalies: string[] = [];
+  const docs = await readDocuments(db, anomalies);
   if (docs.length === 0) return { uploaded: [], anomalies };
   const ids = [...new Set(docs.map((row) => row.facility_id))];
   const [facilities, approvals, objects] = await Promise.all([
     orNull(() => readByFacility(ids, (chunk) => db.from('facility_profiles').select('id,name,prefecture,city,address', { count: 'exact' }).in('id', chunk), facilityRow, (row) => row.id), anomalies, 'facilities_unavailable'),
     orNull(() => readByFacility(ids, (chunk) => db.from('listing_verification_approvals').select('facility_id,facility_identity,document_ids', { count: 'exact' }).in('facility_id', chunk), approvalRow, (row) => row.facility_id), anomalies, 'approvals_unavailable'),
-    Promise.all(docs.map((row) => db.storage.from(BUCKET).info(row.object_path).then((r) => r, () => ({ data: null, error: { message: 'thrown' } })))),
+    Promise.all(docs.map((row) => withTimeout(db.storage.from(BUCKET).info(row.object_path)).then((r) => r, () => ({ data: null, error: { message: 'thrown' } })))),
   ]);
   const uploaded: UploadedEvidence[] = [];
   docs.forEach((row, index) => {
+    const profile = facilities?.get(row.facility_id);
+    // 店舗の欠けは、実物の有無より先に数える（実物が無い登録枠でも店舗が無いのは異常・Codex 指摘 ON-07）
+    if (facilities && !profile) anomalies.push('facility_missing');
     const object = objects[index];
     if (object.error) {
       if (isMissingSalonPhoto(object.error)) return; // 登録枠だけで実物が無い＝提出ではない
@@ -120,8 +151,6 @@ export async function loadUploadedListingEvidence(db: SupabaseClient): Promise<E
     const stored = storedObject.safeParse(object.data);
     if (!stored.success || stored.data.name !== row.object_path || stored.data.bucketId !== BUCKET
       || stored.data.size !== row.byte_size || stored.data.contentType !== row.mime_type) { anomalies.push('storage_mismatch'); return; }
-    const profile = facilities?.get(row.facility_id);
-    if (facilities && !profile) anomalies.push('facility_missing');
     const approval = approvals?.get(row.facility_id);
     const approved = approvals ? approval?.document_ids.includes(row.id) === true : null;
     const identity = profile ? { name: profile.name, prefecture: profile.prefecture, city: profile.city, address: profile.address } : null;
@@ -165,17 +194,19 @@ export async function enqueueListingEvidenceNotices(db: SupabaseClient, now: Dat
   // 提出の知らせ：保存先の保存時刻が48時間以内の書類を、書類ごとに積む（異常な書類があっても正常な書類は積む）
   const since = now.getTime() - SUBMISSION_LOOKBACK_MS;
   const recent = uploaded.filter((item) => item.uploadedAt.getTime() >= since);
+  // 1件を積めなくても、残りの書類と朝の報告は続ける（Codex 指摘 ON-02）
   for (const item of recent) {
     await enqueueOperatorNotice(db, `listing-evidence:${item.documentId}`, {
       title: '店舗確認の書類が提出されました',
       lines: [{ label: '店舗', value: `${shortName(item.facilityName)}（店舗ID ${item.facilityId}）` }],
       adminPath: '/admin/registrations',
-    });
+    }).catch(() => { anomalies.push('enqueue_failed'); });
   }
   let stale: number | 'skipped' = 'skipped';
   // 朝の報告は、すべてを読めた回にだけ積む。一部だけで積むと、その日の鍵が欠けた報告で埋まり、
   // 復旧後の再実行でも直せないため（Codex 指摘 ON-16）。読めない回は失敗にし、次の回（翌朝）に持ち越す。
-  if (options.dailyReport && anomalies.length === 0) {
+  const readAll = !anomalies.some((name) => name !== 'enqueue_failed');
+  if (options.dailyReport && readAll) {
     // 承認後に店舗名・所在地が変わった店舗は、書類の保存時刻に関係なく確認待ちにする
     const waiting = uploaded.filter((item) => (!item.approved && item.uploadedAt.getTime() <= now.getTime() - EVIDENCE_STALE_HOURS * 3600_000) || item.identityChanged);
     stale = 0;
@@ -185,8 +216,7 @@ export async function enqueueListingEvidenceNotices(db: SupabaseClient, now: Dat
         title: `店舗確認の書類が確認されていません（${list.count}店舗。保存から${EVIDENCE_STALE_HOURS}時間以上、又は承認後に店舗名・所在地が変わった）`,
         lines: [{ label: '店舗', value: list.text }],
         adminPath: '/admin/registrations',
-      });
-      stale = list.count;
+      }).then(() => { stale = list.count; }, () => { anomalies.push('enqueue_failed'); });
     }
   }
   // 正常な書類を積んだうえで、異常があればこの回を失敗にする（「0件」と取り違えない）

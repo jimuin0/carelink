@@ -313,7 +313,7 @@ async function safeSend(
     }
     if (options.requireMessageId) {
       const data = result && result.data as { id?: unknown } | null | undefined;
-      if (!data || typeof data.id !== 'string' || data.id.length === 0) return fail('provider response missing message id');
+      if (!data || typeof data.id !== 'string' || data.id.trim().length === 0) return fail('provider response missing message id');
     }
     return true;
   } catch (e) {

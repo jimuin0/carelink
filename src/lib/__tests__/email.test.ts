@@ -322,6 +322,8 @@ describe('sendNewInquiryNotification', () => {
     process.env.OPERATOR_NOTIFY_EMAIL = 'a@example.com';
     mockSend.mockResolvedValueOnce({ data: {}, error: null });
     expect(await sendOperatorNotification({ subject: 'x', lines: [] })).toBe(false);
+    mockSend.mockResolvedValueOnce({ data: { id: ' ' }, error: null });
+    expect(await sendOperatorNotification({ subject: 'x', lines: [] })).toBe(false);
   });
 
   test('宛先が未設定なら送信せず false', async () => {
