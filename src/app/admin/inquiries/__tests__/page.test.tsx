@@ -491,6 +491,27 @@ describe('受付番号のリンク（?id=）で開いたとき', () => {
     expect(mockFetch.mock.calls.filter(([url]) => String(url).endsWith('/reply'))).toHaveLength(1);
   });
 
+  test('「すべての問い合わせを表示」で、未対応だけでなく全件の一覧に戻る（Codex 指摘 SLACK-16）', async () => {
+    render(<Page />);
+    expect(await screen.findByText('合成問い合わせ')).toBeVisible();
+    mockFetch.mockClear();
+    fireEvent.click(screen.getByRole('button', { name: 'すべての問い合わせを表示' }));
+    await waitFor(() => expect(mockFetch).toHaveBeenCalledWith('/api/admin/inquiries?status=all', expect.anything()));
+    expect(mockFetch.mock.calls.some(([url]) => String(url).includes('status=open'))).toBe(false);
+    expect(window.location.search).toBe('');
+    expect(screen.getByRole('button', { name: 'すべて' })).toHaveClass('bg-sky-500');
+  });
+
+  test('「すべて」を選んだ後で受付番号を外しても、全件を読み直す', async () => {
+    render(<Page />);
+    expect(await screen.findByText('合成問い合わせ')).toBeVisible();
+    fireEvent.click(screen.getByRole('button', { name: 'すべて' }));
+    await waitFor(() => expect(mockFetch).toHaveBeenCalledWith(`/api/admin/inquiries?status=all&id=${id}`, expect.anything()));
+    mockFetch.mockClear();
+    fireEvent.click(screen.getByRole('button', { name: 'すべての問い合わせを表示' }));
+    await waitFor(() => expect(mockFetch).toHaveBeenCalledWith('/api/admin/inquiries?status=all', expect.anything()));
+  });
+
   test('セッション切れのとき、ログイン後にその1件へ戻れる（Codex 指摘 SLACK-13）', async () => {
     mockFetch.mockImplementation((input: RequestInfo | URL) =>
       String(input).endsWith('/reply') ? response({ reply: null }) : Promise.resolve({ ...response({}, false), status: 401 }));

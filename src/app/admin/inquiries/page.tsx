@@ -165,7 +165,9 @@ export default function AdminInquiriesPage() {
     focusIdRef.current = null;
     setFocusId(null);
     window.history.replaceState(null, '', window.location.pathname);
-    void load();
+    // 「すべて」の絞り込みに切り替えて読み直す（受付番号の指定を外しても、初期の「未対応」のまま残らないように・Codex 指摘 SLACK-16）
+    statusFilterRef.current = '';
+    if (statusFilter === '') void load(); else setStatusFilter('');
   };
 
   useEffect(() => {

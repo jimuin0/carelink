@@ -12,7 +12,7 @@
  *   メールが取れない（users:read.email の権限が無い等）・一致しない・複数一致は、何も変えずに理由だけ返す。
  */
 import type { createServiceRoleClient } from './supabase-server';
-import { actionsBlock, buttonElement, contextBlock, getSlackUserEmail, headerBlock, linkButtonElement, plainTextBlock, postToSlack, replyInThreadViaResponseUrl, respondToSlackAction } from './slack';
+import { actionsBlock, buttonElement, contextBlock, getSlackUserEmail, headerBlock, isSlackResponseUrl, linkButtonElement, plainTextBlock, postToSlack, replyInThreadViaResponseUrl, respondToSlackAction } from './slack';
 import { writeAuditLog } from './audit-logger';
 import { canonicalizeEmail } from './email-canonical';
 import { resolvedInquiryLabel } from './inquiry-label';
@@ -142,6 +142,33 @@ export interface ResolvePayload {
   container?: { channel_id?: string; message_ts?: string; thread_ts?: string };
 }
 
+const SLACK_CHANNEL_ID_RE = /^[CDG][A-Z0-9]+$/;
+const SLACK_TS_RE = /^\d{1,12}\.\d{1,8}$/;
+
+function pick(value: unknown, pattern: RegExp): string | undefined {
+  return typeof value === 'string' && pattern.test(value) ? value : undefined;
+}
+function obj(value: unknown): Record<string, unknown> {
+  return value && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : {};
+}
+
+/**
+ * Slack から届いた操作の内容を、形を確かめた値だけに作り直す（入口で一度だけ）。
+ * 受信した JSON の値は文字列とは限らず、型の合わない値が先に使われて正しい返信先を試さない・例外で止まる
+ * 不具合が繰り返し出た（Codex 指摘 SLACK-10・SLACK-15）。以後の処理はこの戻り値だけを使う。
+ */
+export function normalizeResolvePayload(raw: unknown): ResolvePayload {
+  const p = obj(raw);
+  const user = obj(p.user), channel = obj(p.channel), message = obj(p.message), container = obj(p.container);
+  return {
+    user: { id: pick(user.id, SLACK_USER_ID_RE) },
+    response_url: isSlackResponseUrl(p.response_url) ? p.response_url : undefined,
+    channel: { id: pick(channel.id, SLACK_CHANNEL_ID_RE) },
+    message: { ts: pick(message.ts, SLACK_TS_RE), thread_ts: pick(message.thread_ts, SLACK_TS_RE), blocks: Array.isArray(message.blocks) ? message.blocks : undefined },
+    container: { channel_id: pick(container.channel_id, SLACK_CHANNEL_ID_RE), message_ts: pick(container.message_ts, SLACK_TS_RE), thread_ts: pick(container.thread_ts, SLACK_TS_RE) },
+  };
+}
+
 /** ボタンが付いていた元のメッセージの場所（スレッドの親）。分からなければ null。 */
 function messageLocation(payload: ResolvePayload): { channel: string; ts: string } | null {
   const channel = payload.channel?.id || payload.container?.channel_id;
@@ -198,7 +225,20 @@ const OUTCOME_TEXT: Record<Exclude<ResolveOutcome, 'resolved'>, string> = {
 };
 
 /** 「解決済みにする」ボタンの処理本体。 */
-export async function resolveInquiryFromSlack(db: DB, payload: ResolvePayload, contactId: string | undefined): Promise<ResolveOutcome> {
+export async function resolveInquiryFromSlack(db: DB, rawPayload: unknown, contactId: unknown): Promise<ResolveOutcome> {
+  const payload = normalizeResolvePayload(rawPayload);
+  return resolveNormalized(db, payload, typeof contactId === 'string' ? contactId : undefined);
+}
+
+/**
+ * 処理を始める前に失敗したとき（DB に繋げない等）、押した本人にだけ失敗を知らせる（Codex 指摘 SLACK-14）。throw しない。
+ */
+export async function notifyResolveFailure(rawPayload: unknown): Promise<void> {
+  const payload = normalizeResolvePayload(rawPayload);
+  await respondToSlackAction(payload.response_url, OUTCOME_TEXT.failed, { channel: payload.channel?.id || payload.container?.channel_id, user: payload.user?.id }).catch(() => false);
+}
+
+async function resolveNormalized(db: DB, payload: ResolvePayload, contactId: string | undefined): Promise<ResolveOutcome> {
   // 確認や更新の途中で例外になっても、押した本人には失敗を返す（Codex 指摘 SLACK-11）
   const outcome = await decide(db, payload, contactId).catch((): ResolveOutcome => 'failed');
   const slackUserId = payload.user?.id;
@@ -207,12 +247,13 @@ export async function resolveInquiryFromSlack(db: DB, payload: ResolvePayload, c
     const summary = outcome === 'resolved' ? '✅ お問い合わせを解決済みにしました。明日から通知に出ません。' : OUTCOME_TEXT.test_ok;
     const label = (contactId && findResolvedLabel(payload.message?.blocks, contactId)) || await lookupLabel(db, contactId, outcome);
     const blocks: Record<string, unknown>[] = [plainTextBlock(outcome === 'resolved' ? `✅ ${label} を解決済みにしました。明日から通知に出ません。` : OUTCOME_TEXT.test_ok)];
-    // 押した人は Slack のユーザー ID の形のときだけメンションで添える（payload の値を書式として解釈させないため）
+    // 押した人の ID は入口（normalizeResolvePayload）で Slack の形だけに絞ってあるので、そのままメンションで添える
     // 名前が伏せ字・同名でも1件に決まるよう、受付番号（ID 全文）で開く管理画面のリンクを必ず添える（Codex 指摘 SLACK-07）。
     // contactId は UUID の形を確かめた値なので、Slack の書式に入れても利用者の入力は混ざらない
     const idLine = outcome === 'resolved' && contactId ? inquiryAdminLink(contactId) : null;
     if (idLine) blocks.push(contextBlock([idLine]));
-    if (slackUserId && SLACK_USER_ID_RE.test(slackUserId)) blocks.push(contextBlock([`対応：<@${slackUserId}>`]));
+    // resolved・test_ok は押した人の ID が揃ったときだけ返る（decide が先に invalid を返す）
+    blocks.push(contextBlock([`対応：<@${slackUserId as string}>`]));
     // スレッドに返せたら、押した人だけに見える返事は送らない。返せなかったときだけ押した人に知らせる。
     if (await replyInThread(payload, summary, blocks)) return outcome;
     // ここでも届かなければ respondToSlackAction が記録する（解決自体は監査ログに残っている）

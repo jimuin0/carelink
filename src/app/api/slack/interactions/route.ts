@@ -23,7 +23,7 @@ import { runAfterResponse } from '@/lib/after-response';
 import { alertCaughtError } from '@/lib/alert';
 import { serverError } from '@/lib/with-route';
 import { createServiceRoleClient } from '@/lib/supabase-server';
-import { INQUIRY_RESOLVE_ACTION_ID, resolveInquiryFromSlack } from '@/lib/inquiry-slack-actions';
+import { INQUIRY_RESOLVE_ACTION_ID, resolveInquiryFromSlack, notifyResolveFailure } from '@/lib/inquiry-slack-actions';
 
 export const dynamic = 'force-dynamic';
 
@@ -53,7 +53,13 @@ type ActionHandler = (payload: SlackInteractionPayload, action: SlackAction) => 
 const ACTION_HANDLERS: Record<string, ActionHandler> = {
   // 未完了の問い合わせを解決済みにする（押した人が運営管理者か inquiry-slack-actions.ts で確かめる）
   [INQUIRY_RESOLVE_ACTION_ID]: async (payload, action) => {
-    await resolveInquiryFromSlack(createServiceRoleClient(), payload, action.value);
+    try {
+      await resolveInquiryFromSlack(createServiceRoleClient(), payload, action.value);
+    } catch (e) {
+      // 処理を始める前の失敗（DB に繋げない等）でも、押した本人には失敗を返す（Codex 指摘 SLACK-14）
+      await notifyResolveFailure(payload);
+      throw e;
+    }
   },
 };
 

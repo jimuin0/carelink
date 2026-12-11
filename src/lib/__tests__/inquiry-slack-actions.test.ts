@@ -358,14 +358,12 @@ describe('resolveInquiryFromSlack', () => {
       expect(respondedText()).toBeNull();
     });
 
-    test('押した人の ID が Slack の形でなければメンションを付けない', async () => {
+    test('押した人の ID が Slack の形でなければ、入口で捨てて何もしない（メンションにも使わない）', async () => {
       slackUser({ profile: { email: 'a@example.invalid' } });
-      (postToSlack as jest.Mock).mockResolvedValue({ ok: true });
-      const { db } = fakeDb({ data: [{ id: ACTOR }], error: null });
-      await resolveInquiryFromSlack(db, { ...inThread, user: { id: '<!channel>' } }, ID);
-      const sent = (postToSlack as jest.Mock).mock.calls[0][0].blocks;
-      expect(sent).toHaveLength(2);
-      expect(sent[1].elements[0].text).toBe('受付番号 00000000-0000-4000-8000-000000000001・<https://carelink-jp.com/admin/inquiries?id=00000000-0000-4000-8000-000000000001|管理画面で開く>');
+      const { db, raw } = fakeDb({ data: [{ id: ACTOR }], error: null });
+      await expect(resolveInquiryFromSlack(db, { ...inThread, user: { id: '<!channel>' } }, ID)).resolves.toBe('invalid');
+      expect(raw.rpc).not.toHaveBeenCalled();
+      expect(postToSlack).not.toHaveBeenCalled();
     });
 
     test.each([
@@ -679,5 +677,41 @@ describe('受信した値や更新の例外でも、押した本人に失敗を�
     const { db } = fakeDb({ data: [{ id: ACTOR }], error: null });
     await expect(resolveInquiryFromSlack(db, { ...payload, message: { ts: '111.222' }, response_url: 123 as never }, ID)).resolves.toBe('resolved');
     expect(fetchMock.mock.calls.some(([url]) => String(url).includes('chat.postEphemeral'))).toBe(true);
+  });
+});
+
+describe('入口で値の形を確かめる（Codex 指摘 SLACK-14・SLACK-15）', () => {
+  const { normalizeResolvePayload, notifyResolveFailure } = jest.requireActual('../inquiry-slack-actions');
+
+  test('型や形の合わない値は捨て、正しい値（container 側）で元のスレッドに返す', async () => {
+    slackUser({ profile: { email: 'a@example.invalid' } });
+    (postToSlack as jest.Mock).mockResolvedValue({ ok: true });
+    const { db } = fakeDb({ data: [{ id: ACTOR }], error: null });
+    const raw = { user: { id: 'U1' }, channel: { id: 123 }, message: { ts: 5, thread_ts: 7 }, container: { channel_id: 'C9', message_ts: '9.9' } };
+    await expect(resolveInquiryFromSlack(db, raw, ID)).resolves.toBe('resolved');
+    expect((postToSlack as jest.Mock).mock.calls[0][0]).toMatchObject({ channel: 'C9', thread_ts: '9.9' });
+  });
+
+  test.each([null, 'x', [], { user: 'U1', channel: [], message: null, container: 1, response_url: 1 }])('どんな形でも例外にならない（%p）', (raw) => {
+    expect(normalizeResolvePayload(raw)).toEqual({
+      user: { id: undefined }, response_url: undefined, channel: { id: undefined },
+      message: { ts: undefined, thread_ts: undefined, blocks: undefined },
+      container: { channel_id: undefined, message_ts: undefined, thread_ts: undefined },
+    });
+  });
+
+  test('ID が文字列でなければ invalid', async () => {
+    const { db, raw } = fakeDb({ data: [{ id: ACTOR }], error: null });
+    await expect(resolveInquiryFromSlack(db, { user: { id: 'U1' } }, 42)).resolves.toBe('invalid');
+    expect(raw.from).not.toHaveBeenCalled();
+  });
+
+  test('処理を始める前の失敗では、押した本人にだけ失敗を返す。送れなくても throw しない', async () => {
+    fetchMock.mockResolvedValue({ ok: true, json: async () => ({ ok: true }) });
+    await notifyResolveFailure({ user: { id: 'U1' }, channel: { id: 'C1' }, response_url: 7 });
+    const ephemeral = fetchMock.mock.calls.find(([url]) => String(url).includes('chat.postEphemeral'));
+    expect(JSON.parse(ephemeral[1].body)).toMatchObject({ channel: 'C1', user: 'U1', text: expect.stringContaining('状態を確かめてください') });
+    fetchMock.mockRejectedValue(new Error('down'));
+    await expect(notifyResolveFailure({ user: { id: 'U1' }, container: { channel_id: 'C1' } })).resolves.toBeUndefined();
   });
 });

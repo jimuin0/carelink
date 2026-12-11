@@ -1,0 +1,36 @@
+# Slack の「解決済みにする」の結果をスレッドに返す（受け渡し記録・2冊目）
+
+前の記録：`/Users/kam/Projects/carelink/work/slack-resolve-thread/docs/ai-handoffs/slack-resolve-thread-reply.md`
+
+- リポジトリ：/Users/kam/Projects/carelink/work/slack-resolve-thread（ブランチ fix/slack-resolve-thread-reply）
+- 比較元：origin/main 66700930f77d5b58026f936df3513c104d2d0015
+- 依頼：前の記録と同じ（2026-12-11 本人指示。解決の結果を元のスレッドに対象の名前つきで返し、失敗の理由は押した本人にだけ返す）。
+
+## 根本原因の見直し
+
+前の記録で「失敗通知」「画面動作」の種類の指摘が2回続いた（SLACK-09〜16）。
+
+- 失敗通知・返信先（SLACK-09・10・11・14・15）：Slack から届いた操作の内容を、使う場所ごとにばらばらに確かめていた。型の合わない値が先に使われて正しい返信先を試さない、処理の途中や始める前の例外で押した本人に何も返らない、という形が場所を変えて繰り返し出た。
+  - 対処：入口で一度だけ、形を確かめた値に作り直す（`normalizeResolvePayload`。ユーザーID・チャンネルID・時刻・返信先URLは Slack の形の文字列だけを残し、それ以外は捨てる）。以後の処理はこの値だけを使う。
+  - 失敗は3段で必ず本人に返す：結果を判定する処理の例外（`decide(...).catch`）、処理を始める前の例外（入口の `notifyResolveFailure`）、Slack の HTTP エラー（`res.ok` の確認）。
+- 画面動作（SLACK-12・13・16）：受付番号の指定（`?id=`）を足したとき、絞り込みの状態（`statusFilter`）との組合せを確かめていなかった。
+  - 対処：受付番号を外すときは絞り込みを「すべて」に切り替えて読み直す。`?id=` で開いたときの読み込み・ログイン後の戻り先・指定の解除を、それぞれ試験で固定した。
+
+## 合格基準（絞ったもの）
+
+1. 解決に成功したら、元のメッセージのスレッドに、受付番号つきで対象が分かる返信を出す。押した人だけの返事は送らない。
+2. 処理のどこで失敗しても（始める前・途中・Slack のエラー）、押した本人に失敗を返す。そのために例外で止まらない。
+3. Slack から届いた値は入口で形を確かめた値だけを使い、型の合わない値で正しい返信先を飛ばさない。
+4. 利用者の入力を Slack の書式として解釈させない。
+5. 管理画面の `?id=` は、その1件の表示・返信履歴・ログイン後の戻り先・「すべての問い合わせを表示」で全件の一覧に戻る、の4点が正しく動く。
+6. 分岐の網羅率100%の設定を緩めない。テストの削除・skip をしない。
+
+範囲外（この記録では検査しない）：Slack の投稿文の言い回し、管理画面のほかの絞り込みの動作。
+
+## 確認範囲
+
+origin/main からの差分すべて（src/lib/slack.ts、src/lib/inquiry-slack-actions.ts、src/lib/inquiry-label.ts、src/lib/inquiry-backlog.ts、src/lib/admin-inquiry-list*.ts、src/app/api/admin/inquiries/route.ts、src/app/api/slack/interactions/route.ts、src/app/admin/inquiries/page.tsx と各テスト）。
+
+必須の試験：`npx jest src/lib/__tests__/slack.test.ts src/lib/__tests__/inquiry-slack-actions.test.ts src/lib/__tests__/admin-inquiry-list.test.ts src/app/api/admin/inquiries src/app/api/slack src/app/admin/inquiries`
+
+実際の Slack・本番には送らないこと。秘密値を出力に書かないこと。
