@@ -30,7 +30,7 @@ jest.mock('@/lib/alert', () => ({ alertWarning: jest.fn() }));
 jest.mock('@/lib/cron-heartbeat', () => ({ getStaleCronJobs: jest.fn() }));
 jest.mock('@/lib/supabase-server', () => ({ createServiceRoleClient: jest.fn(() => ({ db: true })) }));
 jest.mock('@/lib/moderation-backlog', () => ({ reportModerationBacklog: jest.fn(async () => 'none') }));
-jest.mock('@/lib/listing-evidence-backlog', () => ({ reportStaleListingEvidence: jest.fn(async () => 'none') }));
+jest.mock('@/lib/listing-evidence-backlog', () => ({ reportListingEvidence: jest.fn(async () => ({ submitted: 0, stale: 'skipped' })) }));
 jest.mock('@/lib/inquiry-backlog', () => ({
   ...jest.requireActual('@/lib/inquiry-backlog'),
   reportInquiryBacklog: jest.fn(),
@@ -140,7 +140,7 @@ test('実行履歴なしのみでも警告・応答・監査ログへ残す', as
     route: '/api/cron/cron-heartbeat', extra: { stale_jobs: [], missing_jobs: ['booking-reminder'] },
   });
   expect(logCronRun).toHaveBeenCalledWith('cron-heartbeat', 'success', expect.any(Date), {
-    processed: 1, meta: { stale: [], missing: ['booking-reminder'], queryErrors: [], inquiryBacklog: 'skipped', evidenceBacklog: 'skipped', moderationBacklog: 'skipped' },
+    processed: 1, meta: { stale: [], missing: ['booking-reminder'], queryErrors: [], inquiryBacklog: 'skipped', evidenceScan: 'ok', evidence: { submitted: 0, stale: 'skipped' }, moderationBacklog: 'skipped' },
   });
 });
 
@@ -207,33 +207,32 @@ describe('運営宛お問い合わせの対応漏れ確認（日本時間 9:07 �
   });
 });
 
-describe('店舗確認の書類の確認待ち（日本時間 9:07 の回だけ）', () => {
-  const { reportStaleListingEvidence } = require('@/lib/listing-evidence-backlog') as { reportStaleListingEvidence: jest.Mock };
+describe('店舗確認の書類（毎回確認し、朝の回は確認待ちも）', () => {
+  const { reportListingEvidence } = require('@/lib/listing-evidence-backlog') as { reportListingEvidence: jest.Mock };
   beforeEach(() => {
     (getStaleCronJobs as jest.Mock).mockResolvedValue({ stale: [], queryErrors: [] });
     (reportInquiryBacklog as jest.Mock).mockResolvedValue({ unreplied: 0, repliedOpen: 0 });
   });
 
-  test('9:07 の回は確認し、件数を meta に残す。それ以外の時刻は確認しない', async () => {
+  test('毎回確認し、9:07 の回だけ朝の報告を求める。確認できたら meta に evidenceScan=ok を残す', async () => {
     jest.setSystemTime(new Date('2026-11-26T00:07:00Z'));
-    reportStaleListingEvidence.mockResolvedValueOnce(2);
+    reportListingEvidence.mockResolvedValueOnce({ submitted: 1, stale: 2 });
     await GET(makeRequest());
-    expect(reportStaleListingEvidence).toHaveBeenCalledWith({ db: true }, expect.any(Date));
+    expect(reportListingEvidence).toHaveBeenCalledWith({ db: true }, expect.any(Date), { job: 'cron-heartbeat', dailyReport: true });
     expect(logCronRun).toHaveBeenLastCalledWith('cron-heartbeat', 'success', expect.any(Date),
-      expect.objectContaining({ meta: expect.objectContaining({ evidenceBacklog: 2 }) }));
-    reportStaleListingEvidence.mockClear();
-    jest.setSystemTime(new Date('2026-11-26T03:07:00Z'));
+      expect.objectContaining({ meta: expect.objectContaining({ evidenceScan: 'ok', evidence: { submitted: 1, stale: 2 } }) }));
+    jest.setSystemTime(new Date('2026-11-26T03:37:00Z'));
     await GET(makeRequest());
-    expect(reportStaleListingEvidence).not.toHaveBeenCalled();
+    expect(reportListingEvidence).toHaveBeenLastCalledWith({ db: true }, expect.any(Date), { job: 'cron-heartbeat', dailyReport: false });
   });
 
-  test('数えられなければ run を error で記録して黙らない', async () => {
-    jest.setSystemTime(new Date('2026-11-26T00:07:00Z'));
-    reportStaleListingEvidence.mockRejectedValueOnce(new Error('db down'));
+  test('確認できなければ run を error で記録し、evidenceScan を ok にしない（次の回が前回の成功から拾う）', async () => {
+    jest.setSystemTime(new Date('2026-11-26T03:37:00Z'));
+    reportListingEvidence.mockRejectedValueOnce(new Error('db down'));
     const res = await GET(makeRequest());
     expect(res.status).toBe(200);
     expect(logCronRun).toHaveBeenCalledWith('cron-heartbeat', 'error', expect.any(Date),
-      expect.objectContaining({ error_msg: '店舗確認の書類の確認待ちを数えられませんでした', meta: expect.objectContaining({ evidenceBacklog: 'failed' }) }));
+      expect.objectContaining({ error_msg: '店舗確認の書類を確認できませんでした', meta: expect.objectContaining({ evidenceScan: 'failed', evidence: 'failed' }) }));
   });
 });
 

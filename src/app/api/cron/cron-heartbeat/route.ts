@@ -16,7 +16,7 @@ import { getStaleCronJobs } from '@/lib/cron-heartbeat';
 import { summarizeDependencyError } from '@/lib/err';
 import { createServiceRoleClient } from '@/lib/supabase-server';
 import { isInquiryBacklogReportTime, reportInquiryBacklog, claimInquiryBacklogReport } from '@/lib/inquiry-backlog';
-import { reportStaleListingEvidence } from '@/lib/listing-evidence-backlog';
+import { reportListingEvidence, type EvidenceReport } from '@/lib/listing-evidence-backlog';
 import { reportModerationBacklog } from '@/lib/moderation-backlog';
 import type { SupabaseClient } from '@supabase/supabase-js';
 
@@ -73,35 +73,35 @@ export async function GET(request: Request) {
         inquiryBacklog = 'failed';
       }
     }
-    // 店舗確認の書類が1日以上確認されないまま残っていれば、同じ朝の回で運営へ知らせる（src/lib/listing-evidence-backlog.ts）。
-    // 2026年12月、書類の提出に誰も気づかず SOY-KUFU の2店の承認が5日止まったため。
-    let evidenceBacklog: number | 'none' | 'already' | 'failed' | 'skipped' = 'skipped';
-    // 審査待ち（通報・自動検知・医療広告の表現）も同じ朝の回で知らせる（src/lib/moderation-backlog.ts）
+    // 店舗確認の書類：毎回、前回の確認より後の提出を知らせ、朝の回は24時間以上確認されていない書類も知らせる
+    // （src/lib/listing-evidence-backlog.ts）。2026年12月、書類の提出に誰も気づかず SOY-KUFU の2店の承認が5日止まったため。
+    // 確認まで済んだ回だけ meta.evidenceScan='ok' を残し、次の回はその回の開始時刻より後の提出を拾う。
+    let evidence: EvidenceReport | 'failed' = 'failed';
+    // 審査待ち（通報・自動検知・医療広告の表現）は朝の回で知らせる（src/lib/moderation-backlog.ts）
     let moderationBacklog: number | 'none' | 'already' | 'failed' | 'skipped' = 'skipped';
-    if (isInquiryBacklogReportTime(startedAt)) {
-      const db = createServiceRoleClient() as SupabaseClient;
+    const dailyReport = isInquiryBacklogReportTime(startedAt);
+    try {
+      evidence = await reportListingEvidence(createServiceRoleClient() as SupabaseClient, startedAt, { job: SELF, dailyReport });
+    } catch (e) {
+      console.error('[cron-heartbeat] listing evidence check failed', { errorMessage: summarizeDependencyError(e) });
+    }
+    if (dailyReport) {
       try {
-        evidenceBacklog = await reportStaleListingEvidence(db, startedAt);
-      } catch (e) {
-        console.error('[cron-heartbeat] listing evidence backlog check failed', { errorMessage: summarizeDependencyError(e) });
-        evidenceBacklog = 'failed';
-      }
-      try {
-        moderationBacklog = await reportModerationBacklog(db, startedAt);
+        moderationBacklog = await reportModerationBacklog(createServiceRoleClient() as SupabaseClient, startedAt);
       } catch (e) {
         console.error('[cron-heartbeat] moderation backlog check failed', { errorMessage: summarizeDependencyError(e) });
         moderationBacklog = 'failed';
       }
     }
-    const failed = queryErrors.length > 0 || inquiryBacklog === 'failed' || evidenceBacklog === 'failed' || moderationBacklog === 'failed';
+    const failed = queryErrors.length > 0 || inquiryBacklog === 'failed' || evidence === 'failed' || moderationBacklog === 'failed';
 
     await logCronRun(SELF, failed ? 'error' : 'success', startedAt, {
       processed: stale.length + missing.length,
       ...(queryErrors.length > 0 ? { error_msg: 'cron 実行履歴を取得できず死活を判定できませんでした' }
         : inquiryBacklog === 'failed' ? { error_msg: '運営宛お問い合わせの対応漏れを確認できませんでした' }
-        : evidenceBacklog === 'failed' ? { error_msg: '店舗確認の書類の確認待ちを数えられませんでした' }
+        : evidence === 'failed' ? { error_msg: '店舗確認の書類を確認できませんでした' }
         : moderationBacklog === 'failed' ? { error_msg: '審査待ちの投稿を数えられませんでした' } : {}),
-      meta: { stale: stale.map((s) => s.name), missing: missing.map((s) => s.name), queryErrors, inquiryBacklog, evidenceBacklog, moderationBacklog },
+      meta: { stale: stale.map((s) => s.name), missing: missing.map((s) => s.name), queryErrors, inquiryBacklog, evidenceScan: evidence === 'failed' ? 'failed' : 'ok', evidence, moderationBacklog },
     });
     return NextResponse.json({ stale: stale.map((s) => s.name), missing: missing.map((s) => s.name), queryErrors }, { status: queryErrors.length > 0 ? 503 : 200 });
   } catch (e) {

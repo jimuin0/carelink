@@ -35,9 +35,13 @@ export async function POST(request: Request) {
   if (seen?.processed_at) return NextResponse.json({ received: true, skipped: true });
   if (!seen) {
     // 並行配信で同時に入っても主キーで 1 行になる（重複は no-op）。反映自体も冪等。
-    const { error: logErr } = await admin.from('payjp_webhook_events')
-      .upsert({ event_id: event.id, event_type: event.type }, { onConflict: 'event_id', ignoreDuplicates: true });
+    const { data: inserted, error: logErr } = await admin.from('payjp_webhook_events')
+      .upsert({ event_id: event.id, event_type: event.type }, { onConflict: 'event_id', ignoreDuplicates: true })
+      .select('event_id');
     if (logErr) return serverError('payjp-webhook-log-insert', logErr, ROUTE, 'Log insert failed');
+    // チャージバック・支払い失敗・解約は、受信を初めて記録できた時点で運営に知らせる（Codex 指摘 ON-03）。
+    // 反映の成否や到着順に関係なく知らせ、同じイベントの再送・並行配信では受信記録が既にあるので重ねない。
+    if (Array.isArray(inserted) && inserted.length > 0) await runAfterResponse(() => notifyPayjpEvent(event));
   }
 
   let outcome: Awaited<ReturnType<typeof applyPayjpWebhookEvent>>;
@@ -53,7 +57,5 @@ export async function POST(request: Request) {
     .update({ processed_at: new Date().toISOString(), error: null }).eq('event_id', event.id);
   // 反映は済んでいる。記録だけ失敗した場合も再送で同じ結果になるので 500 で再送させてよい。
   if (doneErr) return serverError('payjp-webhook-log-done', doneErr, ROUTE, 'Log update failed');
-  // チャージバック・支払い失敗・解約は運営に知らせる（古い順序で届いたイベントは除く。同じイベントは1回だけ）
-  if (outcome !== 'stale') await runAfterResponse(() => notifyPayjpEvent(admin as never, event));
   return NextResponse.json({ received: true, outcome });
 }

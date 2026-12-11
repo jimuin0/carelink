@@ -110,11 +110,25 @@ test.each([
   expect(mockAlert).toHaveBeenCalledWith(tag, expect.anything(), '/api/payjp/webhook');
 });
 
-test('反映できたイベントは運営への通知に回し、古い順序のイベント（stale）は回さない', async () => {
-  await POST(req());
-  expect(mockNotify).toHaveBeenCalledWith(mockDb.client, expect.objectContaining({ id: 'evnt_abc' }));
+test('受信を初めて記録できたら、反映の成否や到着順に関係なく運営への通知に回す（Codex 指摘 ON-03）', async () => {
+  db({ insert: { data: [{ event_id: 'evnt_abc' }] } });
+  mockApply.mockRejectedValueOnce(new Error('db down'));
+  const res = await POST(req());
+  expect(res.status).toBe(500);
+  expect(mockNotify).toHaveBeenCalledWith(expect.objectContaining({ id: 'evnt_abc' }));
   mockNotify.mockClear();
-  mockApply.mockResolvedValue('stale');
+  db({ insert: { data: [{ event_id: 'evnt_abc' }] } });
+  mockApply.mockResolvedValueOnce('stale');
+  await POST(req());
+  expect(mockNotify).toHaveBeenCalledTimes(1);
+});
+
+test('受信記録が既にある（再送）・並行配信で記録できなかったときは知らせない', async () => {
+  db({ seen: { data: { processed_at: null } } });
+  await POST(req());
+  db({ insert: { data: [] } });
+  await POST(req());
+  db({ insert: { data: null } });
   await POST(req());
   expect(mockNotify).not.toHaveBeenCalled();
 });
