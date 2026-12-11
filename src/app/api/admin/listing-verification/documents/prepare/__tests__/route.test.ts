@@ -3,11 +3,13 @@ import { NextRequest, NextResponse } from 'next/server';
 import { POST } from '../route';
 import { getAdminApiContext } from '@/lib/admin-api-context';
 import { prepareListingEvidence } from '@/lib/listing-verification-preparation';
+import { notifyListingEvidenceSubmitted } from '@/lib/listing-evidence-notice';
 
 jest.mock('@/lib/with-route', () => ({ withRoute: (handler: (request: Request) => Promise<Response>) => handler }));
 jest.mock('@/lib/admin-api-context', () => ({ getAdminApiContext: jest.fn() }));
 jest.mock('@/lib/listing-verification-preparation', () => ({ prepareListingEvidence: jest.fn() }));
 jest.mock('@/lib/supabase-server', () => ({ createServiceRoleClient: () => ({}) }));
+jest.mock('@/lib/listing-evidence-notice', () => ({ notifyListingEvidenceSubmitted: jest.fn().mockResolvedValue(undefined) }));
 jest.mock('@/lib/rate-limit', () => ({ mutationRateLimit: {} }));
 
 const actor = '11111111-1111-4111-8111-111111111111';
@@ -40,4 +42,13 @@ test('権限失効や保存先の不調は成功扱いにしない', async () =>
   (prepareListingEvidence as jest.Mock).mockResolvedValueOnce({ state:'unverified' }).mockResolvedValueOnce({ state:'unavailable' });
   expect((await POST(request(body))).status).toBe(403);
   expect((await POST(request(body))).status).toBe(503);
+});
+
+test('書類の実物が保存できたときだけ運営へ知らせる', async () => {
+  (prepareListingEvidence as jest.Mock).mockResolvedValueOnce({ state:'upload',path:'p',token:'t' });
+  await POST(request(body));
+  expect(notifyListingEvidenceSubmitted).not.toHaveBeenCalled();
+  (prepareListingEvidence as jest.Mock).mockResolvedValueOnce({ state:'uploaded' });
+  expect((await POST(request(body))).status).toBe(200);
+  expect(notifyListingEvidenceSubmitted).toHaveBeenCalledWith(expect.anything(),{ facilityId:facility,documentId,documentType:'lease' });
 });
