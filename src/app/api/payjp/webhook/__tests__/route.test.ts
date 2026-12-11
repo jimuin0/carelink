@@ -6,6 +6,8 @@ jest.mock('@/lib/featured-ads-payjp', () => ({
   ...jest.requireActual('@/lib/featured-ads-payjp'),
   applyPayjpEvent: (...a: unknown[]) => mockApply(...a),
 }));
+const mockNotify = jest.fn();
+jest.mock('@/lib/payjp-operator-notice', () => ({ notifyPayjpEvent: (...a: unknown[]) => mockNotify(...a) }));
 let mockDb: ReturnType<typeof import('@/test-utils/fake-supabase').createFakeSupabase>;
 jest.mock('@/lib/supabase-server', () => ({ createServiceRoleClient: () => mockDb.client }));
 
@@ -106,4 +108,13 @@ test.each([
   db(opts);
   expect((await POST(req())).status).toBe(500);
   expect(mockAlert).toHaveBeenCalledWith(tag, expect.anything(), '/api/payjp/webhook');
+});
+
+test('反映できたイベントは運営への通知に回し、古い順序のイベント（stale）は回さない', async () => {
+  await POST(req());
+  expect(mockNotify).toHaveBeenCalledWith(mockDb.client, expect.objectContaining({ id: 'evnt_abc' }));
+  mockNotify.mockClear();
+  mockApply.mockResolvedValue('stale');
+  await POST(req());
+  expect(mockNotify).not.toHaveBeenCalled();
 });

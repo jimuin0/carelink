@@ -13,6 +13,8 @@ import { isPaymentsEnabled } from '@/lib/integration-availability';
 import { verifyPayjpWebhookToken } from '@/lib/payjp';
 import { parsePayjpEvent } from '@/lib/featured-ads-payjp';
 import { applyPayjpWebhookEvent } from '@/lib/payjp-webhook';
+import { runAfterResponse } from '@/lib/after-response';
+import { notifyPayjpEvent } from '@/lib/payjp-operator-notice';
 
 export const dynamic = 'force-dynamic';
 
@@ -51,5 +53,7 @@ export async function POST(request: Request) {
     .update({ processed_at: new Date().toISOString(), error: null }).eq('event_id', event.id);
   // 反映は済んでいる。記録だけ失敗した場合も再送で同じ結果になるので 500 で再送させてよい。
   if (doneErr) return serverError('payjp-webhook-log-done', doneErr, ROUTE, 'Log update failed');
+  // チャージバック・支払い失敗・解約は運営に知らせる（古い順序で届いたイベントは除く。同じイベントは1回だけ）
+  if (outcome !== 'stale') void runAfterResponse(() => notifyPayjpEvent(admin as never, event));
   return NextResponse.json({ received: true, outcome });
 }
