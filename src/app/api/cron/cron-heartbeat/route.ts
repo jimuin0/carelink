@@ -17,6 +17,7 @@ import { summarizeDependencyError } from '@/lib/err';
 import { createServiceRoleClient } from '@/lib/supabase-server';
 import { isInquiryBacklogReportTime, reportInquiryBacklog, claimInquiryBacklogReport } from '@/lib/inquiry-backlog';
 import { reportStaleListingEvidence } from '@/lib/listing-evidence-backlog';
+import { reportModerationBacklog } from '@/lib/moderation-backlog';
 import type { SupabaseClient } from '@supabase/supabase-js';
 
 export const dynamic = 'force-dynamic';
@@ -75,22 +76,32 @@ export async function GET(request: Request) {
     // 店舗確認の書類が1日以上確認されないまま残っていれば、同じ朝の回で運営へ知らせる（src/lib/listing-evidence-backlog.ts）。
     // 2026年12月、書類の提出に誰も気づかず SOY-KUFU の2店の承認が5日止まったため。
     let evidenceBacklog: number | 'none' | 'already' | 'failed' | 'skipped' = 'skipped';
+    // 審査待ち（通報・自動検知・医療広告の表現）も同じ朝の回で知らせる（src/lib/moderation-backlog.ts）
+    let moderationBacklog: number | 'none' | 'already' | 'failed' | 'skipped' = 'skipped';
     if (isInquiryBacklogReportTime(startedAt)) {
+      const db = createServiceRoleClient() as SupabaseClient;
       try {
-        evidenceBacklog = await reportStaleListingEvidence(createServiceRoleClient() as SupabaseClient, startedAt);
+        evidenceBacklog = await reportStaleListingEvidence(db, startedAt);
       } catch (e) {
         console.error('[cron-heartbeat] listing evidence backlog check failed', { errorMessage: summarizeDependencyError(e) });
         evidenceBacklog = 'failed';
       }
+      try {
+        moderationBacklog = await reportModerationBacklog(db, startedAt);
+      } catch (e) {
+        console.error('[cron-heartbeat] moderation backlog check failed', { errorMessage: summarizeDependencyError(e) });
+        moderationBacklog = 'failed';
+      }
     }
-    const failed = queryErrors.length > 0 || inquiryBacklog === 'failed' || evidenceBacklog === 'failed';
+    const failed = queryErrors.length > 0 || inquiryBacklog === 'failed' || evidenceBacklog === 'failed' || moderationBacklog === 'failed';
 
     await logCronRun(SELF, failed ? 'error' : 'success', startedAt, {
       processed: stale.length + missing.length,
       ...(queryErrors.length > 0 ? { error_msg: 'cron 実行履歴を取得できず死活を判定できませんでした' }
         : inquiryBacklog === 'failed' ? { error_msg: '運営宛お問い合わせの対応漏れを確認できませんでした' }
-        : evidenceBacklog === 'failed' ? { error_msg: '店舗確認の書類の確認待ちを数えられませんでした' } : {}),
-      meta: { stale: stale.map((s) => s.name), missing: missing.map((s) => s.name), queryErrors, inquiryBacklog, evidenceBacklog },
+        : evidenceBacklog === 'failed' ? { error_msg: '店舗確認の書類の確認待ちを数えられませんでした' }
+        : moderationBacklog === 'failed' ? { error_msg: '審査待ちの投稿を数えられませんでした' } : {}),
+      meta: { stale: stale.map((s) => s.name), missing: missing.map((s) => s.name), queryErrors, inquiryBacklog, evidenceBacklog, moderationBacklog },
     });
     return NextResponse.json({ stale: stale.map((s) => s.name), missing: missing.map((s) => s.name), queryErrors }, { status: queryErrors.length > 0 ? 503 : 200 });
   } catch (e) {
