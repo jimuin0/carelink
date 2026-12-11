@@ -318,6 +318,12 @@ describe('sendNewInquiryNotification', () => {
     expect(args.html).toContain('テスト花子');
   });
 
+  test('受付IDの無い成功応答は送れたことにしない（運営への通知の送り直しを止めないため）', async () => {
+    process.env.OPERATOR_NOTIFY_EMAIL = 'a@example.com';
+    mockSend.mockResolvedValueOnce({ data: {}, error: null });
+    expect(await sendOperatorNotification({ subject: 'x', lines: [] })).toBe(false);
+  });
+
   test('宛先が未設定なら送信せず false', async () => {
     delete process.env.OPERATOR_NOTIFY_EMAIL;
     expect(await sendOperatorNotification({ subject: 'x', lines: [] })).toBe(false);

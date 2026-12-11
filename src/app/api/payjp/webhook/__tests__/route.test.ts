@@ -147,9 +147,16 @@ test('積めなければ反映せず 500 で再送させる。応答後の送信
   expect((await POST(req(dispute))).status).toBe(200);
 });
 
-test('対象外のイベント・処理済みのイベントは積まない', async () => {
+test('対象外のイベントは積まない', async () => {
   await POST(req());
-  db({ seen: { data: { processed_at: '2026-11-13T00:00:00Z' } } });
-  await POST(req(dispute));
   expect(mockEnqueue).not.toHaveBeenCalled();
+});
+
+test.each([
+  ['受信記録を読めない', { seen: { error: { message: 'db' } } }],
+  ['受信記録を作れない', { insert: { error: { message: 'db' } } }],
+])('%sときも、先に送信待ちへ積んである（Codex 指摘 ON-03）', async (_l, opts) => {
+  db(opts);
+  expect((await POST(req(dispute))).status).toBe(500);
+  expect(mockEnqueue).toHaveBeenCalledWith(mockDb.client, 'payjp:evnt_dis', expect.anything());
 });

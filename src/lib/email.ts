@@ -714,7 +714,8 @@ export async function sendOperatorNotification(data: {
     to,
     subject: escSubject(data.subject),
     html: wrapHtml(`<table style="width:100%;border-collapse:collapse;margin:16px 0;">${rows}</table>`),
-  }, 'operator_notification');
+  // 受付IDの無い応答を送れたことにしない（運営への通知は送信済みにすると送り直さないため・Codex 指摘 ON-15）
+  }, 'operator_notification', { requireMessageId: true });
 }
 
 /** 新規予約通知（施設向け） */

@@ -43,12 +43,13 @@ export type UploadedEvidence = {
   identityChanged: boolean;
 };
 
-async function readAllDocuments(db: SupabaseClient) {
+async function readDocuments(db: SupabaseClient, since: string | null) {
   const rows: z.infer<typeof documentRow>[] = [];
   let cursor: { time: string; id: string } | null = null;
   for (;;) {
     let query = db.from('listing_verification_documents').select('id,facility_id,object_path,created_at,mime_type,byte_size')
       .order('created_at', { ascending: true }).order('id', { ascending: true }).limit(PAGE);
+    if (since) query = query.gte('created_at', since);
     if (cursor) query = query.or(`created_at.gt.${cursor.time},and(created_at.eq.${cursor.time},id.gt.${cursor.id})`);
     const { data, error } = await query;
     if (error) throw new Error('documents_unavailable');
@@ -63,14 +64,16 @@ async function readAllDocuments(db: SupabaseClient) {
 
 /** 店舗IDごとに1行ずつ読む表を、件数で欠けを確かめながら読む（応答が打ち切られたら例外） */
 async function readByFacility<T extends { facility_id?: string; id?: string }>(
-  ids: string[], read: (chunk: string[]) => PromiseLike<{ data: unknown; error: unknown }>, schema: z.ZodType<T>, keyOf: (row: T) => string,
+  ids: string[], read: (chunk: string[]) => PromiseLike<{ data: unknown; error: unknown; count?: number | null }>, schema: z.ZodType<T>, keyOf: (row: T) => string,
 ): Promise<Map<string, T>> {
   const found = new Map<string, T>();
   for (let i = 0; i < ids.length; i += ID_CHUNK) {
     const chunk = ids.slice(i, i + ID_CHUNK);
-    const { data, error } = await read(chunk);
+    const { data, error, count } = await read(chunk);
     if (error) throw new Error('facilities_unavailable');
     const rows = z.array(schema).max(chunk.length).parse(data);
+    // 応答の本文が件数どおりか（途中で切れた応答を「承認が無い」と取り違えない・Codex 指摘 ON-04）
+    if (count !== rows.length) throw new Error('facilities_truncated');
     for (const row of rows) {
       const key = keyOf(row);
       if (!chunk.includes(key) || found.has(key)) throw new Error('facilities_unexpected');
@@ -80,29 +83,36 @@ async function readByFacility<T extends { facility_id?: string; id?: string }>(
   return found;
 }
 
-/** 実物が保存されている書類を全件返す（承認の有無・承認後の店舗情報の変更つき）。 */
-export async function loadUploadedListingEvidence(db: SupabaseClient): Promise<UploadedEvidence[]> {
-  const docs = await readAllDocuments(db);
-  if (docs.length === 0) return [];
+export type EvidenceScan = { uploaded: UploadedEvidence[]; anomalies: string[] };
+
+/**
+ * 実物が保存されている書類を返す（承認の有無・承認後の店舗情報の変更つき）。since を渡せばその時刻以降に登録した書類だけ。
+ * 書類1件ごとの異常（店舗が無い・保存先の応答が合わない等）は anomalies に集め、ほかの書類の判定は止めない（Codex 指摘 ON-02）。
+ * 表そのものを読めないときは例外。
+ */
+export async function loadUploadedListingEvidence(db: SupabaseClient, since: string | null = null): Promise<EvidenceScan> {
+  const docs = await readDocuments(db, since);
+  const anomalies: string[] = [];
+  if (docs.length === 0) return { uploaded: [], anomalies };
   const ids = [...new Set(docs.map((row) => row.facility_id))];
   const [facilities, approvals, objects] = await Promise.all([
-    readByFacility(ids, (chunk) => db.from('facility_profiles').select('id,name,prefecture,city,address').in('id', chunk), facilityRow, (row) => row.id),
-    readByFacility(ids, (chunk) => db.from('listing_verification_approvals').select('facility_id,facility_identity,document_ids').in('facility_id', chunk), approvalRow, (row) => row.facility_id),
+    readByFacility(ids, (chunk) => db.from('facility_profiles').select('id,name,prefecture,city,address', { count: 'exact' }).in('id', chunk), facilityRow, (row) => row.id),
+    readByFacility(ids, (chunk) => db.from('listing_verification_approvals').select('facility_id,facility_identity,document_ids', { count: 'exact' }).in('facility_id', chunk), approvalRow, (row) => row.facility_id),
     Promise.all(docs.map((row) => db.storage.from(BUCKET).info(row.object_path))),
   ]);
   const uploaded: UploadedEvidence[] = [];
   docs.forEach((row, index) => {
     // 保留一覧と同じ順：店舗が無ければ、実物の有無より先に異常とする
     const profile = facilities.get(row.facility_id);
-    if (!profile) throw new Error('facility_missing');
+    if (!profile) { anomalies.push('facility_missing'); return; }
     const object = objects[index];
     if (object.error) {
       if (isMissingSalonPhoto(object.error)) return; // 登録枠だけで実物が無い＝提出ではない
-      throw new Error('storage_unavailable');
+      anomalies.push('storage_unavailable'); return;
     }
     const stored = storedObject.safeParse(object.data);
     if (!stored.success || stored.data.name !== row.object_path || stored.data.bucketId !== BUCKET
-      || stored.data.size !== row.byte_size || stored.data.contentType !== row.mime_type) throw new Error('storage_mismatch');
+      || stored.data.size !== row.byte_size || stored.data.contentType !== row.mime_type) { anomalies.push('storage_mismatch'); return; }
     const approval = approvals.get(row.facility_id);
     const identity = { name: profile.name, prefecture: profile.prefecture, city: profile.city, address: profile.address };
     const approved = approval?.document_ids.includes(row.id) === true;
@@ -112,13 +122,20 @@ export async function loadUploadedListingEvidence(db: SupabaseClient): Promise<U
       uploadedAt: strictIsoDate(stored.data.createdAt)!, approved, identityChanged,
     });
   });
-  return uploaded;
+  return { uploaded, anomalies };
+}
+
+const NAME_MAX = 40;
+function shortName(name: string): string {
+  const chars = [...name];
+  return chars.length > NAME_MAX ? `${chars.slice(0, NAME_MAX).join('')}…` : name;
 }
 
 /** 店舗ごとに1行（同じ店舗名でも店舗IDが違えば別に数える） */
 function facilityList(items: UploadedEvidence[]): { count: number; text: string } {
   const byId = new Map<string, string>();
-  for (const item of items) if (!byId.has(item.facilityId)) byId.set(item.facilityId, `${item.facilityName}（店舗ID ${item.facilityId}）`);
+  // 店舗名は40字までにする（10店舗並べても通知の項目の上限に収まるように・Codex 指摘 ON-13）
+  for (const item of items) if (!byId.has(item.facilityId)) byId.set(item.facilityId, `${shortName(item.facilityName)}（店舗ID ${item.facilityId}）`);
   const names = [...byId.values()];
   const rest = names.length - LISTED;
   return { count: names.length, text: names.slice(0, LISTED).join('\n') + (rest > 0 ? `\nほか${rest}店舗` : '') };
@@ -133,24 +150,36 @@ export function jstDay(now: Date): string {
  * 戻り値は積んだ対象の数（既に積まれていたものも数える）。読めない・積めないときは例外。
  */
 export async function enqueueListingEvidenceNotices(db: SupabaseClient, now: Date, options: { dailyReport: boolean }): Promise<{ submitted: number; stale: number | 'skipped' }> {
-  const uploaded = await loadUploadedListingEvidence(db);
-  const recent = uploaded.filter((item) => item.uploadedAt.getTime() >= now.getTime() - SUBMISSION_LOOKBACK_MS);
+  // 提出の知らせは、直近に登録した書類だけを読んで先に積む（古い書類の異常や件数で止まらない・Codex 指摘 ON-02）
+  const since = new Date(now.getTime() - SUBMISSION_LOOKBACK_MS);
+  const recentScan = await loadUploadedListingEvidence(db, since.toISOString());
+  const recent = recentScan.uploaded.filter((item) => item.uploadedAt.getTime() >= since.getTime());
   for (const item of recent) {
     await enqueueOperatorNotice(db, `listing-evidence:${item.documentId}`, {
       title: '店舗確認の書類が提出されました',
-      lines: [{ label: '店舗', value: `${item.facilityName}（店舗ID ${item.facilityId}）` }],
+      lines: [{ label: '店舗', value: `${shortName(item.facilityName)}（店舗ID ${item.facilityId}）` }],
       adminPath: '/admin/registrations',
     });
   }
-  if (!options.dailyReport) return { submitted: recent.length, stale: 'skipped' };
-  // 承認後に店舗名・所在地が変わった店舗は、書類の保存時刻に関係なく確認待ちにする
-  const waiting = uploaded.filter((item) => (!item.approved && item.uploadedAt.getTime() <= now.getTime() - EVIDENCE_STALE_HOURS * 3600_000) || item.identityChanged);
-  if (waiting.length === 0) return { submitted: recent.length, stale: 0 };
-  const list = facilityList(waiting);
-  await enqueueOperatorNotice(db, `daily:listing-evidence:${jstDay(now)}`, {
-    title: `店舗確認の書類が確認されていません（${list.count}店舗。保存から${EVIDENCE_STALE_HOURS}時間以上、又は承認後に店舗名・所在地が変わった）`,
-    lines: [{ label: '店舗', value: list.text }],
-    adminPath: '/admin/registrations',
-  });
-  return { submitted: recent.length, stale: list.count };
+  const anomalies = [...recentScan.anomalies];
+  let stale: number | 'skipped' = 'skipped';
+  if (options.dailyReport) {
+    const all = await loadUploadedListingEvidence(db);
+    anomalies.push(...all.anomalies);
+    // 承認後に店舗名・所在地が変わった店舗は、書類の保存時刻に関係なく確認待ちにする
+    const waiting = all.uploaded.filter((item) => (!item.approved && item.uploadedAt.getTime() <= now.getTime() - EVIDENCE_STALE_HOURS * 3600_000) || item.identityChanged);
+    stale = 0;
+    if (waiting.length > 0) {
+      const list = facilityList(waiting);
+      await enqueueOperatorNotice(db, `daily:listing-evidence:${jstDay(now)}`, {
+        title: `店舗確認の書類が確認されていません（${list.count}店舗。保存から${EVIDENCE_STALE_HOURS}時間以上、又は承認後に店舗名・所在地が変わった）`,
+        lines: [{ label: '店舗', value: list.text }],
+        adminPath: '/admin/registrations',
+      });
+      stale = list.count;
+    }
+  }
+  // 正常な書類を積んだうえで、異常があればこの回を失敗にする（「0件」と取り違えない）
+  if (anomalies.length > 0) throw new Error(`evidence_anomalies:${[...new Set(anomalies)].join(',')}`);
+  return { submitted: recent.length, stale };
 }

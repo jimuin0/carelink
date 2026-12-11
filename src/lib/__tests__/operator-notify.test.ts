@@ -14,7 +14,7 @@ jest.mock('@/lib/email', () => ({ sendOperatorNotification: jest.fn() }));
 const slack = postToSlack as jest.Mock;
 const mail = sendOperatorNotification as jest.Mock;
 
-beforeEach(() => { jest.clearAllMocks(); delete process.env.NEXT_PUBLIC_BASE_URL; slack.mockResolvedValue({ ok: true }); mail.mockResolvedValue(true); });
+beforeEach(() => { jest.clearAllMocks(); delete process.env.NEXT_PUBLIC_BASE_URL; slack.mockResolvedValue({ ok: true, ts: '1.2' }); mail.mockResolvedValue(true); });
 
 test('Slack は見出しと平文で送り、店舗名の「*」などを書式として解釈させない（Codex 指摘 ON-08）', async () => {
   process.env.NEXT_PUBLIC_BASE_URL = 'https://example.test/';
@@ -45,4 +45,13 @@ test('片方が失敗・例外でも結果だけ返す', async () => {
   expect(JSON.stringify(slack.mock.calls[0][0])).toContain('https://carelink-jp.com/admin/x');
   slack.mockRejectedValue(new Error('x')); mail.mockResolvedValue(false);
   expect(await notifyOperator({ title: 't', lines: [], adminPath: '/admin/x' })).toEqual({ slack: false, email: false });
+});
+
+test.each([
+  ['ok が文字列', { ok: 'false', ts: '1.2' }],
+  ['ts が無い', { ok: true }],
+  ['ts が空', { ok: true, ts: '' }],
+])('Slack の受付の印が無い（%s）ときは届いていない扱い（Codex 指摘 ON-15）', async (_l, result) => {
+  slack.mockResolvedValue(result);
+  expect((await notifyOperator({ title: 't', lines: [] })).slack).toBe(false);
 });

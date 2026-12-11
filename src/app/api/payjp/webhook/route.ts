@@ -30,17 +30,7 @@ export async function POST(request: Request) {
   if (!event) return NextResponse.json({ error: 'Invalid event' }, { status: 400 });
 
   const admin = createServiceRoleClient();
-  const { data: seen, error: seenErr } = await admin.from('payjp_webhook_events')
-    .select('processed_at').eq('event_id', event.id).maybeSingle();
-  if (seenErr) return serverError('payjp-webhook-log-read', seenErr, ROUTE, 'Log read failed');
-  if (seen?.processed_at) return NextResponse.json({ received: true, skipped: true });
-  if (!seen) {
-    // 並行配信で同時に入っても主キーで 1 行になる（重複は no-op）。反映自体も冪等。
-    const { error: logErr } = await admin.from('payjp_webhook_events')
-      .upsert({ event_id: event.id, event_type: event.type }, { onConflict: 'event_id', ignoreDuplicates: true });
-    if (logErr) return serverError('payjp-webhook-log-insert', logErr, ROUTE, 'Log insert failed');
-  }
-  // チャージバック・支払い失敗・解約は、反映の前に運営への送信待ちへ積む（反映の成否や到着順に関係なく知らせる）。
+  // チャージバック・支払い失敗・解約は、受信記録より先に運営への送信待ちへ積む（受信記録・反映の成否や到着順に関係なく知らせる・Codex 指摘 ON-03）。
   // 送信待ちはイベントIDの鍵で1行だけなので、再送・並行配信でも重ねない。積めなければ 500 で再送させる。
   const notice = payjpOperatorNotice(event);
   if (notice) {
@@ -53,6 +43,16 @@ export async function POST(request: Request) {
     await runAfterResponse(() => deliverOperatorNotices(admin as never, new Date(), [key]).catch(() => undefined));
   }
 
+  const { data: seen, error: seenErr } = await admin.from('payjp_webhook_events')
+    .select('processed_at').eq('event_id', event.id).maybeSingle();
+  if (seenErr) return serverError('payjp-webhook-log-read', seenErr, ROUTE, 'Log read failed');
+  if (seen?.processed_at) return NextResponse.json({ received: true, skipped: true });
+  if (!seen) {
+    // 並行配信で同時に入っても主キーで 1 行になる（重複は no-op）。反映自体も冪等。
+    const { error: logErr } = await admin.from('payjp_webhook_events')
+      .upsert({ event_id: event.id, event_type: event.type }, { onConflict: 'event_id', ignoreDuplicates: true });
+    if (logErr) return serverError('payjp-webhook-log-insert', logErr, ROUTE, 'Log insert failed');
+  }
   let outcome: Awaited<ReturnType<typeof applyPayjpWebhookEvent>>;
   try {
     outcome = await applyPayjpWebhookEvent(admin, event);

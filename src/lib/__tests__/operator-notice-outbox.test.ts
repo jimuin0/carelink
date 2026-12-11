@@ -47,6 +47,8 @@ describe('deliverOperatorNotices', () => {
     expect(calls).toContainEqual(['gte', 'created_at', '2026-12-05T00:07:00.000Z']);
     expect(calls).toContainEqual(['or', 'claimed_at.is.null,claimed_at.lt.2026-12-11T23:57:00.000Z']);
     expect(calls).toContainEqual(['update', { claimed_at: NOW.toISOString() }]);
+    // 送ろうとしていないもの → 送ろうとしたのが古いもの、の順（届かないものが後ろを塞がない・ON-12）
+    expect(calls).toContainEqual(['order', 'claimed_at', { ascending: true, nullsFirst: true }]);
     expect(calls.filter((c) => c[0] === 'update').pop()![1]).toEqual({ sent_at: expect.any(String) });
   });
 
@@ -57,7 +59,7 @@ describe('deliverOperatorNotices', () => {
   });
 
   test('ほかの回が印を付けていたら送らない（同時に動いても2回送らない）', async () => {
-    const { db } = fakeDb([{ data: [{ key: 'a', payload: NOTICE }, { key: 'b', payload: NOTICE }] }, { data: [] }, { data: null }]);
+    const { db } = fakeDb([{ data: [{ key: 'a', payload: NOTICE }, { key: 'b', payload: NOTICE }] }, { data: [] }, { data: [] }]);
     expect(await deliverOperatorNotices(db, NOW)).toEqual({ sent: 0, failed: 0 });
     expect(notifyOperator).not.toHaveBeenCalled();
   });
@@ -73,6 +75,9 @@ describe('deliverOperatorNotices', () => {
     ['読めない', [{ error: { message: 'x' } }], 'operator_notice_read_failed'],
     ['行の形が違う', [{ data: [{ payload: {} }] }], undefined],
     ['印を付けられない', [{ data: [{ key: 'a', payload: NOTICE }] }, { error: { message: 'x' } }], 'operator_notice_claim_failed'],
+    ['印の応答が空（null）', [{ data: [{ key: 'a', payload: NOTICE }] }, { data: null }], 'operator_notice_claim_failed'],
+    ['印を付けた行が別の鍵（ON-14）', [{ data: [{ key: 'a', payload: NOTICE }] }, { data: [{ key: 'b' }] }], 'operator_notice_claim_mismatch'],
+    ['印を付けた行が2行', [{ data: [{ key: 'a', payload: NOTICE }] }, { data: [{ key: 'a' }, { key: 'a' }] }], 'operator_notice_claim_mismatch'],
     ['送信済みにできない', [{ data: [{ key: 'a', payload: NOTICE }] }, { data: [{ key: 'a' }] }, { error: { message: 'x' } }], 'operator_notice_mark_failed'],
   ])('%s ときは例外', async (_l, steps, message) => {
     await expect(deliverOperatorNotices(fakeDb(steps as Step[]).db, NOW)).rejects.toThrow(message);

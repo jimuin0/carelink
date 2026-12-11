@@ -44,7 +44,9 @@ export async function deliverOperatorNotices(db: SupabaseClient, now: Date, keys
   const since = new Date(now.getTime() - RETRY_DAYS * 86400_000).toISOString();
   const staleClaim = new Date(now.getTime() - CLAIM_LEASE_MS).toISOString();
   let query = db.from('operator_notices').select('key,payload').is('sent_at', null).gte('created_at', since)
-    .or(`claimed_at.is.null,claimed_at.lt.${staleClaim}`).order('created_at', { ascending: true }).limit(BATCH);
+    .or(`claimed_at.is.null,claimed_at.lt.${staleClaim}`)
+    // まだ送ろうとしていないもの → 送ろうとしたのが古いもの、の順。届かないものが先頭に居座って後ろを塞がない（Codex 指摘 ON-12）
+    .order('claimed_at', { ascending: true, nullsFirst: true }).order('created_at', { ascending: true }).limit(BATCH);
   if (keys) query = query.in('key', keys);
   const { data, error } = await query;
   if (error) throw new Error('operator_notice_read_failed');
@@ -53,8 +55,11 @@ export async function deliverOperatorNotices(db: SupabaseClient, now: Date, keys
   for (const row of rows) {
     const claim = await db.from('operator_notices').update({ claimed_at: now.toISOString() })
       .eq('key', row.key).is('sent_at', null).or(`claimed_at.is.null,claimed_at.lt.${staleClaim}`).select('key');
-    if (claim.error) throw new Error('operator_notice_claim_failed');
-    if (!Array.isArray(claim.data) || claim.data.length !== 1) continue; // ほかの回が送っている
+    if (claim.error || !Array.isArray(claim.data)) throw new Error('operator_notice_claim_failed');
+    if (claim.data.length === 0) continue; // ほかの回が送っている
+    // 印を付けた行がこの鍵の1行でなければ、書き込みの結果を信じない（Codex 指摘 ON-14）
+    const claimed = z.array(z.object({ key: z.literal(row.key) })).length(1).safeParse(claim.data);
+    if (!claimed.success) throw new Error('operator_notice_claim_mismatch');
     const payload = payloadSchema.safeParse(row.payload);
     if (!payload.success) { result.failed += 1; continue; }
     const sent = await notifyOperator(payload.data as OperatorNotice);

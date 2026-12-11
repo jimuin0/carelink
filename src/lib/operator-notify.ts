@@ -36,7 +36,9 @@ export async function notifyOperator(notice: OperatorNotice): Promise<{ slack: b
   ];
   const [slack, email] = await Promise.all([
     // text（通知の要約）も書式として解釈されるので、決まった文言だけにする
-    postToSlack({ text: '運営の対応が必要な出来事があります', blocks }).then((result) => result.ok, () => false),
+    // Slack が受け付けた印（ok が真偽値の true で、投稿の ts がある）が無ければ届いていない扱い（Codex 指摘 ON-15）
+    postToSlack({ text: '運営の対応が必要な出来事があります', blocks })
+      .then((result) => result.ok === true && typeof result.ts === 'string' && result.ts.length > 0, () => false),
     sendOperatorNotification({
       subject: `【CareLink 運営】${notice.title}`,
       lines: [...lines, ...(url ? [{ label: '管理画面', value: url }] : [])],
