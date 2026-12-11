@@ -31,10 +31,12 @@ const fetchMock = jest.fn();
 function slackUser(user: unknown, ok = true) {
   fetchMock.mockImplementation((url: string) => Promise.resolve({ json: () => Promise.resolve(url.includes('users.info') ? { ok, user } : { ok: true }) }));
 }
-const respondedText = () => {
+const respondedBody = () => {
   const call = fetchMock.mock.calls.find(([url]) => url === RESPONSE_URL);
-  return call ? JSON.parse(call[1].body).text as string : null;
+  return call ? JSON.parse(call[1].body) : null;
 };
+const respondedText = () => respondedBody()?.text as string | null ?? null;
+const SUMMARY = '✅ お問い合わせを解決済みにしました。明日から通知に出ません。';
 
 beforeEach(() => {
   jest.clearAllMocks();
@@ -323,8 +325,8 @@ describe('resolveInquiryFromSlack', () => {
       await expect(resolveInquiryFromSlack(db, inThread, ID)).resolves.toBe('resolved');
       const opts = (postToSlack as jest.Mock).mock.calls[0][0];
       expect(opts).toMatchObject({ channel: 'C1', thread_ts: '111.222' });
-      expect(opts.text).toBe('✅ 池田 拓郎様・9/22受付 を解決済みにしました。明日から通知に出ません。');
-      expect(opts.blocks[0]).toEqual({ type: 'section', text: { type: 'plain_text', text: opts.text, emoji: false } });
+      expect(opts.text).toBe(SUMMARY);
+      expect(opts.blocks[0]).toEqual({ type: 'section', text: { type: 'plain_text', text: '✅ 池田 拓郎様・9/22受付 を解決済みにしました。明日から通知に出ません。', emoji: false } });
       expect(opts.blocks[1].elements[0].text).toBe('対応：<@U1>');
       expect(respondedText()).toBeNull();
     });
@@ -363,7 +365,42 @@ describe('resolveInquiryFromSlack', () => {
       else (postToSlack as jest.Mock).mockResolvedValue(result);
       const { db } = fakeDb({ data: [{ id: ACTOR }], error: null });
       await expect(resolveInquiryFromSlack(db, inThread, ID)).resolves.toBe('resolved');
-      expect(respondedText()).toBe('✅ 池田 拓郎様・9/22受付 を解決済みにしました。明日から通知に出ません。');
+      expect(respondedText()).toBe(SUMMARY);
+      expect(respondedBody().blocks).toEqual([{ type: 'section', text: { type: 'plain_text', text: '✅ 池田 拓郎様・9/22受付 を解決済みにしました。明日から通知に出ません。', emoji: false } }]);
+    });
+
+    test('名前に Slack の書式・メンションが書かれていても、書式として解釈される text には入れない（Codex 指摘 SLACK-01）', async () => {
+      slackUser({ profile: { email: 'a@example.invalid' } });
+      (postToSlack as jest.Mock).mockResolvedValue({ ok: false, error: 'not_in_channel' });
+      const evil = buildInquiryResolveBlocks([{ id: ID, label: '*例示* <!here>' }], URL_ADMIN);
+      const { db } = fakeDb({ data: [{ id: ACTOR }], error: null });
+      await resolveInquiryFromSlack(db, { ...inThread, message: { ts: '1.2', blocks: evil } }, ID);
+      const opts = (postToSlack as jest.Mock).mock.calls[0][0];
+      expect(opts.text).not.toContain('<!here>');
+      expect(opts.blocks[0].text).toEqual({ type: 'plain_text', text: '✅ *例示* <!here> を解決済みにしました。明日から通知に出ません。', emoji: false });
+      expect(respondedText()).not.toContain('<!here>');
+      expect(respondedBody().blocks[0].text.type).toBe('plain_text');
+    });
+
+    test('スレッドに送れず response_url も無ければ、chat.postEphemeral で押した本人にだけ知らせる（Codex 指摘 SLACK-02）', async () => {
+      slackUser({ profile: { email: 'a@example.invalid' } });
+      (postToSlack as jest.Mock).mockResolvedValue({ ok: false, error: 'not_in_channel' });
+      const { db } = fakeDb({ data: [{ id: ACTOR }], error: null });
+      await expect(resolveInquiryFromSlack(db, { ...inThread, response_url: undefined }, ID)).resolves.toBe('resolved');
+      const call = fetchMock.mock.calls.find(([url]) => String(url).endsWith('/chat.postEphemeral'));
+      expect(call[1].headers.Authorization).toBe('Bearer xoxb-test');
+      const body = JSON.parse(call[1].body);
+      expect(body).toMatchObject({ channel: 'C1', user: 'U1', text: SUMMARY });
+      expect(body.blocks[0].text.text).toContain('池田 拓郎様');
+    });
+
+    test('失敗の理由も、response_url が無ければ chat.postEphemeral で本人にだけ返す', async () => {
+      slackUser({ profile: { email: 'someone@example.invalid' } });
+      const { db } = fakeDb({ data: [], error: null });
+      await resolveInquiryFromSlack(db, { ...inThread, response_url: undefined }, ID);
+      const call = fetchMock.mock.calls.find(([url]) => String(url).endsWith('/chat.postEphemeral'));
+      expect(JSON.parse(call[1].body)).toMatchObject({ channel: 'C1', user: 'U1' });
+      expect(JSON.parse(call[1].body).blocks).toBeUndefined();
     });
 
     test('元のメッセージの場所が分からなければ、押した人にだけ知らせる（名前が取れなければ「このお問い合わせ」）', async () => {
@@ -371,7 +408,8 @@ describe('resolveInquiryFromSlack', () => {
       const { db } = fakeDb({ data: [{ id: ACTOR }], error: null });
       await resolveInquiryFromSlack(db, { ...payload, channel: { id: 'C1' } }, ID);
       expect(postToSlack).not.toHaveBeenCalled();
-      expect(respondedText()).toBe('✅ このお問い合わせ を解決済みにしました。明日から通知に出ません。');
+      expect(respondedText()).toBe(SUMMARY);
+      expect(respondedBody().blocks[0].text.text).toBe('✅ このお問い合わせ を解決済みにしました。明日から通知に出ません。');
     });
 
     test('失敗の理由はスレッドに出さず、押した人にだけ返す', async () => {
@@ -381,6 +419,18 @@ describe('resolveInquiryFromSlack', () => {
       expect(postToSlack).not.toHaveBeenCalled();
       expect(respondedText()).toContain('運営管理者だけ');
     });
+  });
+
+  test('respondToSlackAction：トークンが無い・送信が例外でも chat.postEphemeral は throw しない', async () => {
+    const slack = jest.requireActual('../slack');
+    delete process.env.SLACK_BOT_TOKEN;
+    await slack.respondToSlackAction(undefined, 'x', { channel: 'C1', user: 'U1' });
+    expect(fetchMock).not.toHaveBeenCalled();
+    process.env.SLACK_BOT_TOKEN = 'xoxb-test';
+    await slack.respondToSlackAction(undefined, 'x', { channel: 'C1' });
+    expect(fetchMock).not.toHaveBeenCalled();
+    fetchMock.mockRejectedValue(new Error('down'));
+    await expect(slack.respondToSlackAction(undefined, 'x', { channel: 'C1', user: 'U1' })).resolves.toBeUndefined();
   });
 
   test('findResolvedLabel は押されたボタンの直前の本文だけを返す', () => {

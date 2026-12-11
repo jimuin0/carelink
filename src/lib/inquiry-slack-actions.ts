@@ -162,13 +162,10 @@ export function findResolvedLabel(blocks: unknown[] | undefined, contactId: stri
  * 「あなただけに表示されています」の返事は不要で、誰を解決済みにしたかが分かるように）。
  * 送れなかったときは false（呼び出し側が押した人にだけ返事する）。
  */
-async function replyInThread(payload: ResolvePayload, text: string, slackUserId: string | undefined): Promise<boolean> {
+async function replyInThread(payload: ResolvePayload, text: string, blocks: Record<string, unknown>[]): Promise<boolean> {
   const channel = payload.channel?.id;
   const ts = payload.message?.thread_ts || payload.message?.ts;
   if (!channel || !ts) return false;
-  const blocks: Record<string, unknown>[] = [plainTextBlock(text)];
-  // 押した人は Slack のユーザー ID の形のときだけメンションで添える（payload の値を書式として解釈させないため）
-  if (slackUserId && SLACK_USER_ID_RE.test(slackUserId)) blocks.push(contextBlock([`対応：<@${slackUserId}>`]));
   try {
     const result = await postToSlack({ channel, thread_ts: ts, text, blocks, unfurl_links: false });
     if (!result.ok) console.error('[inquiry-slack] thread reply failed:', result.error);
@@ -193,16 +190,21 @@ const OUTCOME_TEXT: Record<Exclude<ResolveOutcome, 'resolved'>, string> = {
 /** 「解決済みにする」ボタンの処理本体。 */
 export async function resolveInquiryFromSlack(db: DB, payload: ResolvePayload, contactId: string | undefined): Promise<ResolveOutcome> {
   const outcome = await decide(db, payload, contactId);
+  const slackUserId = payload.user?.id;
   if (outcome === 'resolved' || outcome === 'test_ok') {
+    // 通知の要約（text）は Slack の書式として解釈されるので名前を入れず、名前は plain_text のブロックにだけ入れる（Codex 指摘 SLACK-01）
+    const summary = outcome === 'resolved' ? '✅ お問い合わせを解決済みにしました。明日から通知に出ません。' : OUTCOME_TEXT.test_ok;
     const label = (contactId && findResolvedLabel(payload.message?.blocks, contactId)) || 'このお問い合わせ';
-    const text = outcome === 'resolved' ? `✅ ${label} を解決済みにしました。明日から通知に出ません。` : OUTCOME_TEXT.test_ok;
+    const blocks: Record<string, unknown>[] = [plainTextBlock(outcome === 'resolved' ? `✅ ${label} を解決済みにしました。明日から通知に出ません。` : OUTCOME_TEXT.test_ok)];
+    // 押した人は Slack のユーザー ID の形のときだけメンションで添える（payload の値を書式として解釈させないため）
+    if (slackUserId && SLACK_USER_ID_RE.test(slackUserId)) blocks.push(contextBlock([`対応：<@${slackUserId}>`]));
     // スレッドに返せたら、押した人だけに見える返事は送らない。返せなかったときだけ押した人に知らせる。
-    if (await replyInThread(payload, text, payload.user?.id)) return outcome;
-    await respondToSlackAction(payload.response_url, text);
+    if (await replyInThread(payload, summary, blocks)) return outcome;
+    await respondToSlackAction(payload.response_url, summary, { blocks: blocks.slice(0, 1), channel: payload.channel?.id, user: slackUserId });
     return outcome;
   }
   // 失敗の理由（権限が無い等）は押した人にだけ返す（チャンネルの全員に出す内容ではないため）
-  await respondToSlackAction(payload.response_url, OUTCOME_TEXT[outcome]);
+  await respondToSlackAction(payload.response_url, OUTCOME_TEXT[outcome], { channel: payload.channel?.id, user: slackUserId });
   return outcome;
 }
 

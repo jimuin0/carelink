@@ -232,12 +232,30 @@ export async function getSlackUserEmail(userId: string): Promise<string | null> 
 /**
  * ボタン操作への返事を、押した本人にだけ見える形で返す（response_url）。
  * 送り先は Slack の hooks.slack.com だけに限る（payload の値をそのまま送り先にしないため）。throw しない。
+ * response_url が無い・Slack 以外のときは、channel と user が分かれば chat.postEphemeral で本人にだけ返す
+ * （Slack の block_actions では response_url は必ず付くとは限らない・Codex 指摘 SLACK-02）。
+ * text は通知の要約に使われ Slack の書式として解釈されるので、利用者の入力は blocks（plain_text）にだけ入れる。
  */
-export async function respondToSlackAction(responseUrl: string | undefined, text: string): Promise<void> {
+export async function respondToSlackAction(
+  responseUrl: string | undefined,
+  text: string,
+  extra: { blocks?: Record<string, unknown>[]; channel?: string; user?: string } = {},
+): Promise<void> {
   if (isPublicReadOnlyPreview()) return;
-  if (!responseUrl || !responseUrl.startsWith('https://hooks.slack.com/')) return;
+  const blocks = extra.blocks ? { blocks: extra.blocks } : {};
   try {
-    await fetch(responseUrl, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ response_type: 'ephemeral', replace_original: false, text }) });
+    if (responseUrl && responseUrl.startsWith('https://hooks.slack.com/')) {
+      await fetch(responseUrl, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ response_type: 'ephemeral', replace_original: false, text, ...blocks }) });
+      return;
+    }
+    const token = process.env.SLACK_BOT_TOKEN;
+    if (!token || !extra.channel || !extra.user) return;
+    await fetch(`${SLACK_API_BASE}/chat.postEphemeral`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json; charset=utf-8' },
+      body: JSON.stringify({ channel: extra.channel, user: extra.user, text, ...blocks }),
+      signal: AbortSignal.timeout(10000),
+    });
   } catch {
     console.error('[slack] respond failed:', 'notification_failure');
   }
