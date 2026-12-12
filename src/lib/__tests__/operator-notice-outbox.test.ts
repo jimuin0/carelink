@@ -170,18 +170,31 @@ describe('deliverOperatorNotices（返り値を信じきらない・時間の上
     expect(t).toBeGreaterThan(0);
     expect(t).toBeLessThanOrEqual(16_000);
     // Slack を最後まで待つ時間（10.5秒＋印の4秒）が無ければ Slack は送らず、メールだけ送る（ON-25・ON-27）
-    await deliverOperatorNotices(fakeDb([{ data: [row('c')] }, {}, { data: [] }]).db, NOW, undefined, 12_000);
+    await deliverOperatorNotices(fakeDb([{ data: [row('c')] }, {}, { data: [] }]).db, NOW, undefined, 14_000);
     expect(notifyOperator).toHaveBeenLastCalledWith(NOTICE, expect.objectContaining({ slack: false, email: true }));
     // どちらも送れないなら呼ばずに終える
     (notifyOperator as jest.Mock).mockClear();
-    expect(await deliverOperatorNotices(fakeDb([{ data: [row('e', false, false)] }]).db, NOW, undefined, 12_000)).toEqual({ sent: 0, failed: 0 });
+    expect(await deliverOperatorNotices(fakeDb([{ data: [row('e', false, false)] }]).db, NOW, undefined, 14_000)).toEqual({ sent: 0, failed: 0 });
     expect(notifyOperator).not.toHaveBeenCalled();
     // Slack が届き済みならメールだけを短い時間で送る
-    await deliverOperatorNotices(fakeDb([{ data: [row('d', true)] }, {}, { data: [] }]).db, NOW, undefined, 6_000);
+    await deliverOperatorNotices(fakeDb([{ data: [row('d', true)] }, {}, { data: [] }]).db, NOW, undefined, 13_000);
     expect(notifyOperator).toHaveBeenLastCalledWith(NOTICE, expect.objectContaining({ slack: false, email: true }));
-    // 印を付ける時間が残っていなければ送らずに終える（ON-18）
-    expect(await deliverOperatorNotices(fakeDb([{ data: [row('b')] }, {}, { data: [] }]).db, NOW, undefined, 1_000)).toEqual({ sent: 0, failed: 0 });
+    // 送る時間（取り出し5秒＋印4秒＋メール3秒）が無ければ取り出さない（ON-12・ON-18）
+    const few = fakeDb([{ data: [row('b')] }, {}, { data: [] }]);
+    expect(await deliverOperatorNotices(few.db, NOW, undefined, 11_000)).toEqual({ sent: 0, failed: 0 });
+    expect(few.calls.filter((c) => c[0] === 'rpc')).toHaveLength(0);
     expect(notifyOperator).toHaveBeenCalledTimes(1);
+    // Slack が届き済みでメールの期限が過ぎた行は、送らずに閉じて次の行へ進む（ON-27）
+    (notifyOperator as jest.Mock).mockClear();
+    const closing = fakeDb([{ data: [row('f', true, false)] }, {}, { data: [row('g')] }, {}, { data: [] }]);
+    expect(await deliverOperatorNotices(closing.db, NOW, undefined, 40_000)).toEqual({ sent: 2, failed: 0 });
+    expect(notifyOperator).toHaveBeenCalledTimes(1);
+  });
+
+  test('前に届いた行は、今回の印の書き込みに失敗しても失敗に数えない（ON-24）', async () => {
+    (notifyOperator as jest.Mock).mockResolvedValueOnce({ slack: false, email: true });
+    const { db } = fakeDb([{ data: [row('a', true, true)] }, { error: { message: 'x' } }, { data: [] }]);
+    expect(await deliverOperatorNotices(db, NOW)).toEqual({ sent: 1, failed: 0 });
   });
 
   test('届いた経路は送り直さず、届いた経路の印だけを付ける。両方そろえば送信済み（ON-01）', async () => {

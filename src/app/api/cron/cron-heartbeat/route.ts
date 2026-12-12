@@ -29,8 +29,8 @@ import { serverError } from '@/lib/with-route';
 const RUN_BUDGET_MS = 50_000;
 const RECORD_RESERVE_MS = 8_000;
 const STEP_MAX_MS = 15_000;
-/** 運営への通知の送信に必ず残す時間。前の段（実行履歴・集計）はこの分に食い込めない（Slack 10.5秒＋印4秒＋余裕・ON-27） */
-const DELIVERY_RESERVE_MS = 20_000;
+/** 運営への通知の送信に必ず残す時間。前の段（実行履歴・集計）はこの分に食い込めない（取り出し5秒＋Slack 10.5秒＋印4秒＋余裕・ON-27） */
+const DELIVERY_RESERVE_MS = 25_000;
 
 export const dynamic = 'force-dynamic';
 export const maxDuration = 60;

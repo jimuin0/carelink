@@ -77,3 +77,12 @@ test('送らない経路は呼ばず、経路ごとの上限で片方が遅く�
   expect(slack).not.toHaveBeenCalled();
   expect(mail).not.toHaveBeenCalled();
 });
+
+test('Slack が応答しなくても slackTimeoutMs で打ち切り、メールの結果は失わない（ON-18）', async () => {
+  jest.useFakeTimers();
+  slack.mockImplementationOnce(() => new Promise(() => {}));
+  const p = notifyOperator({ title: 'x', lines: [] }, { slackTimeoutMs: 1_000 });
+  await jest.advanceTimersByTimeAsync(2_000);
+  expect(await p).toEqual({ slack: false, email: true });
+  jest.useRealTimers();
+});
