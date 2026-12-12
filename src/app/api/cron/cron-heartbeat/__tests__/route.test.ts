@@ -139,6 +139,22 @@ test('想定外の例外は cronError で記録と 500 をまとめ、重ねて�
   expect(cronError).toHaveBeenCalledWith('cron-heartbeat', expect.any(Date), expect.any(Error));
 });
 
+test('実行記録の保存を待ち切れなかったときは、ここでは警告しない（遅れて終わった記録の処理が知らせる・ON-26）', async () => {
+  (getStaleCronJobs as jest.Mock).mockResolvedValue({ stale: [], missing: [], queryErrors: [] });
+  (logCronRun as jest.Mock).mockImplementationOnce(() => new Promise(() => {}));
+  const p = GET(makeRequest());
+  await jest.advanceTimersByTimeAsync(60_000);
+  expect((await p).status).toBe(200);
+  expect(alertWarning).not.toHaveBeenCalled();
+});
+
+test('実行記録の保存が例外で終わったときは、ここで警告する', async () => {
+  (getStaleCronJobs as jest.Mock).mockResolvedValue({ stale: [], missing: [], queryErrors: [] });
+  (logCronRun as jest.Mock).mockRejectedValueOnce(new Error('log down'));
+  expect((await GET(makeRequest())).status).toBe(200);
+  expect(alertWarning).toHaveBeenCalledWith('cron 死活監視: 実行記録を書けませんでした', expect.anything());
+});
+
 test('cronError が取り置きの時間内に終わらなければ serverError で 500', async () => {
   (getStaleCronJobs as jest.Mock).mockResolvedValue({ stale: [], missing: [], queryErrors: [] });
   (createServiceRoleClient as jest.Mock).mockImplementationOnce(() => { throw new Error('boom'); });

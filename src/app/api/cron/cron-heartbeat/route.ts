@@ -50,9 +50,42 @@ export async function GET(request: Request) {
     withDeadline(logCronRun(SELF, status, startedAt, fields), Math.max(1, Math.min(RECORD_RESERVE_MS, deadline - Date.now())), 'cron-log')
       .catch((e: unknown) => {
         console.error('[cron-heartbeat] cron log write failed', { errorMessage: summarizeDependencyError(e) });
+        // 待ちを打ち切っただけなら、遅れて終わった記録の処理（logCronRun）が保存の失敗も error も自分で知らせる（ON-26）
+        if (e instanceof DeadlineExceeded) return;
         alertWarning('cron 死活監視: 実行記録を書けませんでした', { route: `/api/cron/${SELF}`, extra: { status, error_msg: summarizeDependencyError(e) } });
       });
   try {
+    // 運営への通知（src/lib/operator-notice-outbox.ts の送信待ち）。毎回、店舗確認の書類の提出を積み、
+    // 朝の回は書類の確認待ちと審査待ち（通報・自動検知・医療広告の表現）も積んでから、届いていない分を送る。
+    // 2026年12月、書類の提出に誰も気づかず SOY-KUFU の2店の承認が5日止まったため。
+    // 積めない・送れないときは run を error にして黙らない（送信待ちに残り、次の回が送り直す）。
+    const operatorDb = createServiceRoleClient() as SupabaseClient;
+    // 書類の提出・朝の書類確認・朝の審査待ちは、それぞれ別の呼び出し（1つの失敗でほかが巻き戻らない・ON-02・22）。
+    // 朝の2つは日本時間9時以降の毎回呼ぶ（その日の鍵で1回にまとまるので、9:07 に失敗しても次の回が積む）。
+    const morning = isOperatorMorningReportDue(startedAt);
+    const enqueue = async (kind: ReportKind): Promise<ReportResult | 'failed'> => {
+      try {
+        return await enqueueOperatorReports(operatorDb, startedAt, kind, stepMs());
+      } catch (e) {
+        console.error('[cron-heartbeat] operator reports failed', { kind, errorMessage: summarizeDependencyError(e) });
+        return 'failed';
+      }
+    };
+    // 死活判定・対応漏れの確認・3種類の積み込みは互いに独立なので同時に走らせる
+    // （順に待つと遅い段が後ろの段の時間を食い、朝の報告が積めなくなる・ON-28）
+    const reportsP = enqueue('submitted');
+    type Backlog = { unreplied: number; repliedOpen: number } | 'failed' | 'skipped' | 'already';
+    const inquiryP: Promise<Backlog> = isInquiryBacklogReportTime(startedAt)
+      ? (async () => {
+        const db = createServiceRoleClient();
+        return withDeadline(reportInquiryBacklog(db, startedAt, { claim: () => claimInquiryBacklogReport(db, startedAt) }), stepMs(), 'inquiry-backlog');
+      })().catch((e: unknown): Backlog => {
+        console.error('[cron-heartbeat] inquiry backlog check failed', { errorMessage: summarizeDependencyError(e) });
+        return 'failed';
+      })
+      : Promise.resolve('skipped');
+    const listingP: Promise<ReportResult | 'failed' | 'skipped'> = morning ? enqueue('listing') : Promise.resolve('skipped');
+    const moderationP: Promise<ReportResult | 'failed' | 'skipped'> = morning ? enqueue('moderation') : Promise.resolve('skipped');
     // 自身は他ジョブの停止判定から除外する。cron-heartbeat 自身の停止・GitHub Actions の全停止は
     // /api/health の cron probe が heartbeat の鮮度を直接見て degraded 報告する（監視系の自己監視）。
     const { stale, missing = [], queryErrors } = await withDeadline(getStaleCronJobs(startedAt.getTime(), { excludeName: SELF }), stepMs(), 'stale-jobs')
@@ -91,35 +124,8 @@ export async function GET(request: Request) {
     // 運営宛お問い合わせの対応漏れを、日本時間の朝9時台の回（9:07）だけ Slack に出す（src/lib/inquiry-backlog.ts）。
     // 死活判定とは独立した確認なので、失敗しても死活判定の結果は捨てず、run を error にして黙らない。
     // 同じ日に 2 回目が動いても通知は 1 回だけ（'already'）。
-    let inquiryBacklog: { unreplied: number; repliedOpen: number } | 'failed' | 'skipped' | 'already' = 'skipped';
-    if (isInquiryBacklogReportTime(startedAt)) {
-      try {
-        const db = createServiceRoleClient();
-        inquiryBacklog = await withDeadline(reportInquiryBacklog(db, startedAt, { claim: () => claimInquiryBacklogReport(db, startedAt) }), stepMs(), 'inquiry-backlog');
-      } catch (e) {
-        console.error('[cron-heartbeat] inquiry backlog check failed', { errorMessage: summarizeDependencyError(e) });
-        inquiryBacklog = 'failed';
-      }
-    }
-    // 運営への通知（src/lib/operator-notice-outbox.ts の送信待ち）。毎回、店舗確認の書類の提出を積み、
-    // 朝の回は書類の確認待ちと審査待ち（通報・自動検知・医療広告の表現）も積んでから、届いていない分を送る。
-    // 2026年12月、書類の提出に誰も気づかず SOY-KUFU の2店の承認が5日止まったため。
-    // 積めない・送れないときは run を error にして黙らない（送信待ちに残り、次の回が送り直す）。
-        const operatorDb = createServiceRoleClient() as SupabaseClient;
-    // 書類の提出・朝の書類確認・朝の審査待ちは、それぞれ別の呼び出し（1つの失敗でほかが巻き戻らない・ON-02・22）。
-    // 朝の2つは日本時間9時以降の毎回呼ぶ（その日の鍵で1回にまとまるので、9:07 に失敗しても次の回が積む）。
-    const morning = isOperatorMorningReportDue(startedAt);
-    const enqueue = async (kind: ReportKind): Promise<ReportResult | 'failed'> => {
-      try {
-        return await enqueueOperatorReports(operatorDb, startedAt, kind, stepMs());
-      } catch (e) {
-        console.error('[cron-heartbeat] operator reports failed', { kind, errorMessage: summarizeDependencyError(e) });
-        return 'failed';
-      }
-    };
-    const reports = await enqueue('submitted');
-    const listingReports: ReportResult | 'failed' | 'skipped' = morning ? await enqueue('listing') : 'skipped';
-    const moderationReports: ReportResult | 'failed' | 'skipped' = morning ? await enqueue('moderation') : 'skipped';
+    const inquiryBacklog = await inquiryP;
+    const [reports, listingReports, moderationReports] = await Promise.all([reportsP, listingP, moderationP]);
     let delivery: DeliveryResult | 'failed' = 'failed';
     // 積めなかった種類があっても、既に積まれている送信待ちは送る
     try {
@@ -128,7 +134,7 @@ export async function GET(request: Request) {
       console.error('[cron-heartbeat] operator notice delivery failed', { errorMessage: summarizeDependencyError(e) });
     }
     const reportFailed = reports === 'failed' || listingReports === 'failed' || moderationReports === 'failed';
-    const operatorFailed = reportFailed || delivery === 'failed' || delivery.failed > 0;
+    const operatorFailed = reportFailed || delivery === 'failed' || delivery.failed > 0 || delivery.deferred === true;
     const failed = queryErrors.length > 0 || inquiryBacklog === 'failed' || operatorFailed;
 
     await record(failed ? 'error' : 'success', {
