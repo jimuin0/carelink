@@ -49,7 +49,11 @@ function decodeWord(word: string): string | null {
     const cs = charset.toLowerCase();
     if (!CHARSETS.has(cs)) return null;
     const binary = b ? atob(text) : text.replace(/_/g, ' ').replace(/=([0-9A-Fa-f]{2})/g, (_m, h: string) => String.fromCharCode(parseInt(h, 16)));
+    // base64 の末尾の使わないビットは 0 でなければならない（正規の形に戻して一致を確かめる）
+    if (b && btoa(binary) !== text) return null;
     const bytes = Uint8Array.from(binary, (c) => c.charCodeAt(0));
+    // ISO-8859-1 は各バイトがそのまま同じ番号の文字（TextDecoder は Windows-1252 として読むので使わない）
+    if (cs === 'iso-8859-1') return String.fromCharCode(...bytes);
     if (cs === 'us-ascii' && bytes.some((x) => x > 0x7f)) return null;
     return new TextDecoder(cs === 'windows-31j' ? 'shift_jis' : cs, { fatal: true }).decode(bytes);
   } catch {
@@ -123,7 +127,7 @@ async function postOnce(env: SupportMailEnv, text: string, fetchImpl: Fetch): Pr
   }
   if (res.status === 429) {
     // Retry-After は 0 以上の整数の秒数だけを認める（16進・指数・小数・符号は既定の待ち時間）
-    const raw = res.headers.get('retry-after')?.trim() ?? '';
+    const raw = (res.headers.get('retry-after') ?? '').replace(/^[ \t]+|[ \t]+$/g, ''); // HTTP の空白（SP・HTAB）だけを除く
     if (!/^\d+$/.test(raw)) return { kind: 'retry' };
     const digits = raw.replace(/^0+(?=\d)/, ''); // 先頭のゼロを除いた桁数で上限を決める（巨大な値でも数値化しない）
     return { kind: 'retry', afterMs: digits.length > 5 ? RETRY_AFTER_MAX_MS : Math.min(Number(digits) * 1000, RETRY_AFTER_MAX_MS) };
@@ -151,7 +155,7 @@ export async function notifySupportMail(
     const result = await postOnce(env, text, fetchImpl);
     if (result.kind === 'ok') return true;
     if (result.kind === 'fail' || attempt === SLACK_ATTEMPTS) break;
-    await wait(result.afterMs ?? attempt * 2_000);
+    await wait(result.afterMs ?? 2_000);
   }
   console.error('[support-mail] Slack notification failed; the mail was forwarded to Gmail');
   return false;

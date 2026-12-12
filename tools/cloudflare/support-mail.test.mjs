@@ -7,7 +7,7 @@ const source = readFileSync(new URL('./support-mail.ts', import.meta.url), 'utf8
 const m = {};
 const errors = [];
 runInNewContext(transpileModule(source, { compilerOptions: { module: ModuleKind.CommonJS, target: ScriptTarget.ES2022 } }).outputText,
-  { exports: m, Headers, Response, TextDecoder, Intl, atob, AbortSignal, setTimeout, Uint8Array, String, console: { error: (x) => errors.push(x) } });
+  { exports: m, Headers, Response, TextDecoder, Intl, atob, btoa, AbortSignal, setTimeout, Uint8Array, String, console: { error: (x) => errors.push(x) } });
 const env = { SUPPORT_MAIL_FORWARD_TO: 'ops@example.invalid', SLACK_BOT_TOKEN: 'xoxb-test', SLACK_DEFAULT_CHANNEL: 'C0TEST' };
 const NOW = new Date('2026-12-08T14:06:00Z');
 const mail = (subject, log = []) => ({ from: 'shop@example.invalid', to: 'support@carelink-jp.com',
@@ -21,11 +21,13 @@ test('件名の MIME 表記（UTF-8 の B・Q）を戻す', () => {
   assert.equal(m.decodeMimeHeader('plain'), 'plain');
   assert.equal(m.decodeMimeHeader('=?x-unknown?B?AAAA?='), null);
   assert.equal(m.decodeMimeHeader('=?UTF-8*ja?B?5pel5pys6Kqe?='), '日本語');
-  for (const bad of ['=?UTF-8?Q?=ZZ?=', '=?UTF-8?X?abc?=', '=?UTF-8?B?44GK', '=?UTF-8?B?!!!!?=', 'Re: =?UTF-8', '=?UTF-8?B??=', '=?UTF-8?Q??= x', '=?ISO-8859-1?Q?caf\u00e9?=', `=?UTF-8?Q?${'a'.repeat(70)}?=`, '=?US-ASCII?Q?=E9?=', '=?UTF-8*ja*other?Q?ok?=', '=?X-UNKNOWN?Q?ok?=']) assert.equal(m.decodeMimeHeader(bad), null, bad);
+  for (const bad of ['=?UTF-8?Q?=ZZ?=', '=?UTF-8?X?abc?=', '=?UTF-8?B?44GK', '=?UTF-8?B?!!!!?=', 'Re: =?UTF-8', '=?UTF-8?B??=', '=?UTF-8?Q??= x', '=?ISO-8859-1?Q?caf\u00e9?=', `=?UTF-8?Q?${'a'.repeat(70)}?=`, '=?US-ASCII?Q?=E9?=', '=?UTF-8*ja*other?Q?ok?=', '=?X-UNKNOWN?Q?ok?=', '=?UTF-8?B?QR==?=', '=?UTF-8?B?QUJ=?=']) assert.equal(m.decodeMimeHeader(bad), null, bad);
   assert.equal(m.decodeMimeHeader('=?UTF-8?Q?Example:_=3D=3FUTF-8=3F?='), 'Example: =?UTF-8?');
   assert.equal(m.decodeMimeHeader('Query?= =?UTF-8?Q?Updated?='), 'Query?= Updated');
   assert.equal(m.decodeMimeHeader('a  b'), 'a  b');
   assert.equal(m.decodeMimeHeader('=?UTF-8*ja-JP?Q?ok?='), 'ok');
+  assert.equal(m.decodeMimeHeader('=?ISO-8859-1?Q?=80=91caf=E9?='), '\u0080\u0091caf\u00e9');
+  assert.equal(m.decodeMimeHeader('=?UTF-8?B?QQ==?='), 'A');
   assert.equal(m.decodeMimeHeader('=?UTF-8?Q?A?=\u00a0=?UTF-8?Q?B?='), null); // NBSP は区切りではない
   assert.equal(m.decodeMimeHeader('=?UTF-8?Q?A?=\r\n =?UTF-8?Q?B?='), 'AB');
 });
@@ -81,7 +83,7 @@ test('429 は Retry-After だけ待ってやり直す（上限30秒）', async (
   const zero = async () => { calls += 1; return calls === 1 ? new Response('', { status: 429, headers: { 'retry-after': '0' } }) : slackOk(); };
   assert.equal(await m.notifySupportMail(mail('x'), env, { fetchImpl: zero, now: NOW, wait: async (ms) => { waits.push(ms); } }), true);
   assert.deepEqual(waits, [0]);
-  for (const [value, expected] of [['0x10', 2000], ['1e1', 2000], ['0.5', 2000], ['+1', 2000], ['9'.repeat(309), 30000], ['000000', 0], ['000008', 8000], ['000029', 29000], ['0'.repeat(300) + '5', 5000]]) {
+  for (const [value, expected] of [['0x10', 2000], ['1e1', 2000], ['0.5', 2000], ['+1', 2000], ['9'.repeat(309), 30000], ['000000', 0], ['000008', 8000], ['000029', 29000], ['0'.repeat(300) + '5', 5000], ['\u00a08\u00a0', 2000], [' 8\t', 8000]]) {
     calls = 0; waits.length = 0;
     const odd = async () => { calls += 1; return calls === 1 ? new Response('', { status: 429, headers: { 'retry-after': value } }) : slackOk(); };
     assert.equal(await m.notifySupportMail(mail('x'), env, { fetchImpl: odd, now: NOW, wait: async (ms) => { waits.push(ms); } }), true);
