@@ -82,16 +82,12 @@ test('停止疑いなし・判定失敗なし → 200・アラート無し・suc
   expect(getStaleCronJobs).toHaveBeenCalledWith(expect.any(Number), { excludeName: 'cron-heartbeat' });
 });
 
-test('stale 0 だが queryErrors あり（DB障害）→ 判定失敗を通報（無音化しない）', async () => {
+test('stale 0 だが queryErrors あり（DB障害）→ error の実行記録が知らせ、警告は重ねない（ON-26）', async () => {
   (getStaleCronJobs as jest.Mock).mockResolvedValue({ stale: [], queryErrors: ['daily-summary: boom', 'flag-reviews: boom'] });
   const res = await GET(makeRequest());
   expect(res.status).toBe(503);
-  expect(alertWarning).toHaveBeenCalledTimes(1);
-  const [msg, opts] = (alertWarning as jest.Mock).mock.calls[0];
-  expect(msg).toContain('判定失敗 2件');
-  expect(opts.extra.query_errors).toEqual(['daily-summary: boom', 'flag-reviews: boom']);
-  expect(opts.extra).not.toHaveProperty('detail'); // stale 無しなので detail は付けない
-  expect(opts.extra.stale_jobs).toEqual([]);
+  expect(alertWarning).not.toHaveBeenCalled();
+  expect(logCronRun).toHaveBeenCalledWith('cron-heartbeat', 'error', expect.any(Date), expect.objectContaining({ meta: expect.objectContaining({ queryErrors: ['daily-summary: boom', 'flag-reviews: boom'] }) }));
 });
 
 test('停止疑いあり（queryErrors あり）→ 集約アラート1本・query_errors 同梱', async () => {

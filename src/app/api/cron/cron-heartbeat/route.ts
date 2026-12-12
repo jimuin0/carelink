@@ -29,6 +29,8 @@ import { serverError } from '@/lib/with-route';
 const RUN_BUDGET_MS = 50_000;
 const RECORD_RESERVE_MS = 8_000;
 const STEP_MAX_MS = 15_000;
+/** 運営への通知の送信に必ず残す時間。前の段（実行履歴・集計）はこの分に食い込めない（Slack 10.5秒＋印4秒＋余裕・ON-27） */
+const DELIVERY_RESERVE_MS = 20_000;
 
 export const dynamic = 'force-dynamic';
 export const maxDuration = 60;
@@ -42,7 +44,7 @@ export async function GET(request: Request) {
   const startedAt = new Date();
   const deadline = startedAt.getTime() + RUN_BUDGET_MS;
   /** この段で待ってよい時間（記録の取り置きを残す。尽きていれば 1ms＝すぐ打ち切り） */
-  const stepMs = () => Math.max(1, Math.min(STEP_MAX_MS, deadline - RECORD_RESERVE_MS - Date.now()));
+  const stepMs = () => Math.max(1, Math.min(STEP_MAX_MS, deadline - RECORD_RESERVE_MS - DELIVERY_RESERVE_MS - Date.now()));
   /** 実行記録を書く。応答が来なくても、書けなくても、Slack に知らせて応答は返す */
   const record = (status: 'success' | 'error', fields: Parameters<typeof logCronRun>[3]) =>
     withDeadline(logCronRun(SELF, status, startedAt, fields), Math.max(1, Math.min(RECORD_RESERVE_MS, deadline - Date.now())), 'cron-log')
@@ -62,7 +64,8 @@ export async function GET(request: Request) {
 
     // 停止疑い、または一部ジョブの判定失敗（DB エラー）があれば通報する。
     // queryErrors のみ（stale 0）でも通報するのは、DB 障害で判定が空振りしたのを無音化しないため。
-    if (stale.length > 0 || missing.length > 0 || queryErrors.length > 0) {
+    // 判定失敗だけのときは、error の実行記録が Slack に知らせるので重ねない（ON-26）
+    if (stale.length > 0 || missing.length > 0) {
       // 1本のアラートに集約（1ジョブ1通知の洪水を避ける）。route を固定キーにすることで、
       // 停止が続く間の再通報は同一 Slack スレッドへ集約される。
       const summary: string[] = [];

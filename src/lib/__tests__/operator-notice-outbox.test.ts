@@ -169,14 +169,19 @@ describe('deliverOperatorNotices（返り値を信じきらない・時間の上
     const t = (notifyOperator as jest.Mock).mock.calls[0][1].timeoutMs;
     expect(t).toBeGreaterThan(0);
     expect(t).toBeLessThanOrEqual(16_000);
-    // Slack を最後まで待つ時間（10.5秒＋印の4秒）が無ければ送らない（ON-25）
-    expect(await deliverOperatorNotices(fakeDb([{ data: [row('c')] }]).db, NOW, undefined, 12_000)).toEqual({ sent: 0, failed: 0 });
+    // Slack を最後まで待つ時間（10.5秒＋印の4秒）が無ければ Slack は送らず、メールだけ送る（ON-25・ON-27）
+    await deliverOperatorNotices(fakeDb([{ data: [row('c')] }, {}, { data: [] }]).db, NOW, undefined, 12_000);
+    expect(notifyOperator).toHaveBeenLastCalledWith(NOTICE, expect.objectContaining({ slack: false, email: true }));
+    // どちらも送れないなら呼ばずに終える
+    (notifyOperator as jest.Mock).mockClear();
+    expect(await deliverOperatorNotices(fakeDb([{ data: [row('e', false, false)] }]).db, NOW, undefined, 12_000)).toEqual({ sent: 0, failed: 0 });
+    expect(notifyOperator).not.toHaveBeenCalled();
     // Slack が届き済みならメールだけを短い時間で送る
     await deliverOperatorNotices(fakeDb([{ data: [row('d', true)] }, {}, { data: [] }]).db, NOW, undefined, 6_000);
     expect(notifyOperator).toHaveBeenLastCalledWith(NOTICE, expect.objectContaining({ slack: false, email: true }));
     // 印を付ける時間が残っていなければ送らずに終える（ON-18）
     expect(await deliverOperatorNotices(fakeDb([{ data: [row('b')] }, {}, { data: [] }]).db, NOW, undefined, 1_000)).toEqual({ sent: 0, failed: 0 });
-    expect(notifyOperator).toHaveBeenCalledTimes(2);
+    expect(notifyOperator).toHaveBeenCalledTimes(1);
   });
 
   test('届いた経路は送り直さず、届いた経路の印だけを付ける。両方そろえば送信済み（ON-01）', async () => {
@@ -202,6 +207,19 @@ describe('deliverOperatorNotices（返り値を信じきらない・時間の上
     const { db } = fakeDb([{ data: [row('a', false, false, true)] }, { data: [] }]);
     expect(await deliverOperatorNotices(db, NOW)).toEqual({ sent: 1, failed: 0 });
     expect(notifyOperator).toHaveBeenCalledWith(NOTICE, expect.objectContaining({ slack: true, email: false }));
+  });
+
+  test('実在しない日付・ほかの形の期限ではメールを送らない（ON-01）', async () => {
+    for (const until of ['2099-02-30T00:00:00+00:00', '2099-01-01 00:00:00', 'x']) {
+      (notifyOperator as jest.Mock).mockClear();
+      (notifyOperator as jest.Mock).mockResolvedValueOnce({ slack: true, email: false });
+      const { db } = fakeDb([{ data: [{ key: 'a', payload: NOTICE, slack_sent: false, email_sent: false, email_until: until }] }, {}, { data: [] }]);
+      await deliverOperatorNotices(db, NOW);
+      expect(notifyOperator).toHaveBeenCalledWith(NOTICE, expect.objectContaining({ email: false }));
+    }
+    (notifyOperator as jest.Mock).mockResolvedValueOnce({ slack: true, email: true });
+    await deliverOperatorNotices(fakeDb([{ data: [{ key: 'b', payload: NOTICE, slack_sent: false, email_sent: false, email_until: '2099-01-01T00:00:00.123+00:00' }] }, {}, { data: [] }]).db, NOW);
+    expect(notifyOperator).toHaveBeenLastCalledWith(NOTICE, expect.objectContaining({ email: true }));
   });
 
   test('メールの期限が送信を待ち終える前に来るなら、メールは送らない（ON-01）', async () => {

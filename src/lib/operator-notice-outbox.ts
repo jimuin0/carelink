@@ -70,6 +70,14 @@ export async function enqueueOperatorReports(db: SupabaseClient, now: Date, kind
   return result;
 }
 
+/** PostgREST が返す UTC の時刻（…+00:00 / …Z）だけを読む。実在しない日付・ほかの形は NaN（補正された期限で送らない・ON-01） */
+function strictTime(text: string): number {
+  const m = /^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2})(\.\d{1,6})?(Z|\+00:00)$/.exec(text);
+  if (!m) return NaN;
+  const t = Date.parse(`${m[1]}${m[2] ?? ''}Z`);
+  return Number.isFinite(t) && new Date(t).toISOString().slice(0, 19) === m[1] ? t : NaN;
+}
+
 export type DeliveryResult = { sent: number; failed: number };
 
 /**
@@ -104,20 +112,23 @@ export async function deliverOperatorNotices(db: SupabaseClient, now: Date, keys
     const { slack_sent: slackBefore, email_sent: emailBefore, email_until: emailUntil } = row.data;
     // 送る時間が残っていなければ送らずに終える（印は5分で切れ、次の回が送る・ON-18）
     if (left() <= MARK_RESERVE_MS) break;
-    // Slack は最後まで待つ。その時間が残っていなければ送らずに終える（打ち切り後の受け付けで二重投稿しない・ON-25）
-    if (!slackBefore && left() < SLACK_MAX_MS + MARK_RESERVE_MS) break;
+    // Slack は最後まで待つ。その時間が残っていなければ今回は Slack を送らず、メールだけ試す
+    // （打ち切り後の受け付けで二重投稿しない・ON-25。メールの機会は失わない・ON-27）
+    const slackNow = !slackBefore && left() >= SLACK_MAX_MS + MARK_RESERVE_MS;
     const notifyMs = Math.max(1, Math.min(NOTIFY_TIMEOUT_MS, left() - MARK_RESERVE_MS));
     // メールは、送信を待ち終える時刻でも期限内のときだけ送る（送る直前の時刻で確かめる・ON-01）
-    const untilMs = emailUntil === null ? NaN : Date.parse(emailUntil);
+    const untilMs = emailUntil === null ? NaN : strictTime(emailUntil);
     const emailDue = !emailBefore && Number.isFinite(untilMs) && Date.now() + notifyMs < untilMs;
     // 届いていない経路だけを送る。経路ごとに上限を持たせ、片方が遅くてももう片方の結果を失わない（ON-01）。
     // 印を付ける時間を残して打ち切る（巡回全体の上限を超えない・ON-18）
+    // 今回送れる経路が無ければ（Slack は時間不足・メールは期限切れか届き済み）、送らずに終える。印は5分で切れ次の回が送る
+    if (!slackNow && !emailDue) break;
     const sent = await notifyOperator(payload.data as OperatorNotice, {
       idempotencyKey: `operator-notice/${row.data.key}`,
-      slack: !slackBefore, email: emailDue,
+      slack: slackNow, email: emailDue,
       timeoutMs: notifyMs,
     }).catch(() => ({ slack: false, email: false }));
-    const slackNow = slackBefore || sent.slack;
+    const slackDone = slackBefore || sent.slack;
     // メールは届いたか、もう送らない（期限切れ）なら済んだ扱い
     const emailNow = emailBefore || !emailDue || sent.email;
     if (sent.slack || sent.email) {
@@ -125,7 +136,7 @@ export async function deliverOperatorNotices(db: SupabaseClient, now: Date, keys
       const mark = {
         ...(sent.slack ? { slack_sent_at: at } : {}),
         ...(sent.email ? { email_sent_at: at } : {}),
-        ...(slackNow && emailNow ? { sent_at: at } : {}),
+        ...(slackDone && emailNow ? { sent_at: at } : {}),
       };
       // 印は巡回の残り時間の中でだけ待つ。付けられなければ、その経路は次の回に送り直す
       // （Slack は重なることがある。メールは鍵で1通にまとまる）
