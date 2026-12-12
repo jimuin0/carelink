@@ -29,7 +29,7 @@ const payloadSchema = z.object({
   adminPath: z.string().regex(/^\/admin\/[a-z0-9\-/]*$/).optional(),
   whereToCheck: z.string().min(1).max(200).optional(),
 }).strict();
-const claimedRow = z.object({ key: z.string().min(1), payload: z.unknown(), slack_sent: z.boolean(), email_sent: z.boolean() }).strict();
+const claimedRow = z.object({ key: z.string().min(1), payload: z.unknown(), slack_sent: z.boolean(), email_due: z.boolean() }).strict();
 
 const timeout = () => AbortSignal.timeout(DB_TIMEOUT_MS);
 
@@ -59,11 +59,12 @@ export async function enqueueOperatorReports(db: SupabaseClient, now: Date, kind
   if (error) throw new Error('operator_reports_failed');
   const count = z.number().int().min(0);
   const result = z.object({ submitted: count, listingReport: count, moderationReport: count }).strict().parse(data);
-  // 頼んだ種類以外の件数が入っていたら、取り違えとして失敗にする（Codex 指摘 ON-23）
+  // 頼んだ種類以外の件数が入っていたら、取り違えとして失敗にする。朝の報告は1回に1件までしか積まない（Codex 指摘 ON-23）
   const own = { submitted: 'submitted', listing: 'listingReport', moderation: 'moderationReport' } as const;
   for (const k of Object.keys(result) as (keyof ReportResult)[]) {
     if (k !== own[kind] && result[k] !== 0) throw new Error('operator_reports_mismatch');
   }
+  if (kind !== 'submitted' && result[own[kind]] > 1) throw new Error('operator_reports_mismatch');
   return result;
 }
 
@@ -98,16 +99,19 @@ export async function deliverOperatorNotices(db: SupabaseClient, now: Date, keys
     // 頼んだ鍵以外・同じ鍵の2回目は送らない（DB の返り値を信じきらない・ON-14）
     if ((keys && !keys.includes(row.data.key)) || seen.has(row.data.key)) { result.failed += 1; continue; }
     seen.add(row.data.key);
-    const { slack_sent: slackBefore, email_sent: emailBefore } = row.data;
+    const { slack_sent: slackBefore, email_due: emailDue } = row.data;
+    // 送る時間が残っていなければ送らずに終える（印は5分で切れ、次の回が送る・ON-18）
+    if (left() <= MARK_RESERVE_MS) break;
     // 届いていない経路だけを送る。経路ごとに上限を持たせ、片方が遅くてももう片方の結果を失わない（ON-01）。
     // 印を付ける時間を残して打ち切る（巡回全体の上限を超えない・ON-18）
     const sent = await notifyOperator(payload.data as OperatorNotice, {
       idempotencyKey: `operator-notice/${row.data.key}`,
-      slack: !slackBefore, email: !emailBefore,
+      slack: !slackBefore, email: emailDue,
       timeoutMs: Math.max(1, Math.min(NOTIFY_TIMEOUT_MS, left() - MARK_RESERVE_MS)),
     }).catch(() => ({ slack: false, email: false }));
     const slackNow = slackBefore || sent.slack;
-    const emailNow = emailBefore || sent.email;
+    // メールは届いたか、もう送らない（期限切れ）なら済んだ扱い
+    const emailNow = !emailDue || sent.email;
     if (sent.slack || sent.email) {
       const at = new Date().toISOString();
       const mark = {
@@ -118,12 +122,12 @@ export async function deliverOperatorNotices(db: SupabaseClient, now: Date, keys
       // 印は巡回の残り時間の中でだけ待つ。付けられなければ、その経路は次の回に送り直す
       // （Slack は重なることがある。メールは鍵で1通にまとまる）
       const done = await withDeadline(
-        db.from('operator_notices').update(mark).eq('key', row.data.key).abortSignal(AbortSignal.timeout(Math.max(1, left()))),
+        db.from('operator_notices').update(mark).eq('key', row.data.key).abortSignal(AbortSignal.timeout(Math.max(1, Math.min(DB_TIMEOUT_MS, left())))),
         Math.max(1, Math.min(DB_TIMEOUT_MS, left())), 'done').then((r) => r, () => ({ error: 'timeout' }));
       if (done.error) { result.failed += 1; continue; }
     }
     // どちらかの経路に一度でも届いていれば運営は知っている。どちらにも届いていなければ失敗（ON-12）
-    if (slackNow || emailNow) result.sent += 1;
+    if (slackBefore || sent.slack || sent.email) result.sent += 1;
     else result.failed += 1;
   }
   return result;

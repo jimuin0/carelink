@@ -54,8 +54,11 @@ describe('enqueueOperatorReports（取り違え）', () => {
   test('頼んだ種類以外の件数が入っていたら失敗にする（ON-23）', async () => {
     const { db } = fakeDb([{ data: { submitted: 1, listingReport: 0, moderationReport: 0 } }]);
     await expect(enqueueOperatorReports(db, NOW, 'moderation')).rejects.toThrow('operator_reports_mismatch');
-    const ok = fakeDb([{ data: { submitted: 0, listingReport: 0, moderationReport: 2 } }]);
-    expect(await enqueueOperatorReports(ok.db, NOW, 'moderation')).toEqual({ submitted: 0, listingReport: 0, moderationReport: 2 });
+    const ok = fakeDb([{ data: { submitted: 0, listingReport: 0, moderationReport: 1 } }]);
+    expect(await enqueueOperatorReports(ok.db, NOW, 'moderation')).toEqual({ submitted: 0, listingReport: 0, moderationReport: 1 });
+    // 朝の報告は1回に1件まで。2件は取り違え
+    await expect(enqueueOperatorReports(fakeDb([{ data: { submitted: 0, listingReport: 2, moderationReport: 0 } }]).db, NOW, 'listing')).rejects.toThrow('operator_reports_mismatch');
+    expect(await enqueueOperatorReports(fakeDb([{ data: { submitted: 3, listingReport: 0, moderationReport: 0 } }]).db, NOW, 'submitted')).toEqual({ submitted: 3, listingReport: 0, moderationReport: 0 });
   });
 });
 
@@ -89,7 +92,7 @@ describe('enqueueOperatorReports', () => {
   });
 });
 
-const row = (key: string, slack_sent = false, email_sent = false) => ({ key, payload: NOTICE, slack_sent, email_sent });
+const row = (key: string, slack_sent = false, email_due = true) => ({ key, payload: NOTICE, slack_sent, email_due });
 
 
 describe('deliverOperatorNotices', () => {
@@ -128,7 +131,7 @@ describe('deliverOperatorNotices', () => {
       .mockResolvedValueOnce({ slack: false, email: true })
       .mockResolvedValueOnce({ slack: true, email: false });
     const { db } = fakeDb([
-      { data: [{ key: 'bad', payload: { title: '' }, slack_sent: false, email_sent: false }] },
+      { data: [{ key: 'bad', payload: { title: '' }, slack_sent: false, email_due: true }] },
       { data: [{ nokey: 1 }] },
       { data: [row('x'), row('y')] },
       { data: [row('a')] }, { error: { message: 'x' } },
@@ -165,22 +168,32 @@ describe('deliverOperatorNotices（返り値を信じきらない・時間の上
     const t = (notifyOperator as jest.Mock).mock.calls[0][1].timeoutMs;
     expect(t).toBeGreaterThan(0);
     expect(t).toBeLessThanOrEqual(6_000);
-    await deliverOperatorNotices(fakeDb([{ data: [row('b')] }, {}, { data: [] }]).db, NOW, undefined, 1_000);
-    expect((notifyOperator as jest.Mock).mock.calls[1][1].timeoutMs).toBe(1);
+    // 印を付ける時間が残っていなければ送らずに終える（ON-18）
+    expect(await deliverOperatorNotices(fakeDb([{ data: [row('b')] }, {}, { data: [] }]).db, NOW, undefined, 1_000)).toEqual({ sent: 0, failed: 0 });
+    expect(notifyOperator).toHaveBeenCalledTimes(1);
   });
 
   test('届いた経路は送り直さず、届いた経路の印だけを付ける。両方そろえば送信済み（ON-01）', async () => {
     (notifyOperator as jest.Mock).mockResolvedValueOnce({ slack: false, email: true });
-    const { db, calls } = fakeDb([{ data: [row('a', true, false)] }, {}, { data: [] }]);
+    const { db, calls } = fakeDb([{ data: [row('a', true, true)] }, {}, { data: [] }]);
     expect(await deliverOperatorNotices(db, NOW)).toEqual({ sent: 1, failed: 0 });
     expect(notifyOperator).toHaveBeenCalledWith(NOTICE, expect.objectContaining({ slack: false, email: true }));
     const update = calls.find((c) => c[0] === 'update')![1] as Record<string, string>;
     expect(Object.keys(update).sort()).toEqual(['email_sent_at', 'sent_at']);
   });
 
+  test('メールの期限が過ぎた行はメールを送らず、Slack が届けば送信済み（ON-01）', async () => {
+    (notifyOperator as jest.Mock).mockResolvedValueOnce({ slack: true, email: false });
+    const { db, calls } = fakeDb([{ data: [row('a', false, false)] }, {}, { data: [] }]);
+    expect(await deliverOperatorNotices(db, NOW)).toEqual({ sent: 1, failed: 0 });
+    expect(notifyOperator).toHaveBeenCalledWith(NOTICE, expect.objectContaining({ slack: true, email: false }));
+    const update = calls.find((c) => c[0] === 'update')![1] as Record<string, string>;
+    expect(Object.keys(update).sort()).toEqual(['sent_at', 'slack_sent_at']);
+  });
+
   test('前に片方へ届いていれば、今回どちらも届かなくても失敗にせず、印も付けない', async () => {
     (notifyOperator as jest.Mock).mockResolvedValueOnce({ slack: false, email: false });
-    const { db, calls } = fakeDb([{ data: [row('a', true, false)] }, { data: [] }]);
+    const { db, calls } = fakeDb([{ data: [row('a', true, true)] }, { data: [] }]);
     expect(await deliverOperatorNotices(db, NOW)).toEqual({ sent: 1, failed: 0 });
     expect(calls.some((c) => c[0] === 'update')).toBe(false);
   });
