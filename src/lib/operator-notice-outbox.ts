@@ -12,10 +12,8 @@ import { notifyOperator, type OperatorNotice } from '@/lib/operator-notify';
  * Slack かメールのどちらかに届いたときだけ送信済みにする。届かなければ死活監視の回ごとに送り直す。
  */
 
-/** 送り直す期間。これより古い送信待ちは諦める（死活監視の error と cron_logs に残る） */
-const RETRY_DAYS = 7;
-/** 送信中の印の有効期間。これより古い印は、途中で止まったものとして取り直す */
-const CLAIM_LEASE_MS = 10 * 60 * 1000;
+/** DB への1回の問い合わせの上限時間。応答が来なくても後ろの処理と記録を止めない（Codex 指摘 ON-03・12・18） */
+const DB_TIMEOUT_MS = 10_000;
 const BATCH = 50;
 
 const payloadSchema = z.object({
@@ -24,51 +22,54 @@ const payloadSchema = z.object({
   adminPath: z.string().regex(/^\/admin\/[a-z0-9\-/]*$/).optional(),
   whereToCheck: z.string().min(1).max(200).optional(),
 }).strict();
-const rowSchema = z.object({ key: z.string(), payload: z.unknown() });
+const claimedRow = z.object({ key: z.string().min(1), payload: z.unknown() }).strict();
 
-/** 出来事を送信待ちに記録する（既にあれば何もしない）。記録できなければ例外。 */
+const timeout = () => AbortSignal.timeout(DB_TIMEOUT_MS);
+
+/** 出来事を送信待ちに記録する（既にあれば何もしない）。記録できない・応答が来なければ例外。 */
 export async function enqueueOperatorNotice(db: SupabaseClient, key: string, notice: OperatorNotice): Promise<void> {
   const payload = payloadSchema.parse(notice);
-  const { error } = await db.from('operator_notices').upsert({ key, payload }, { onConflict: 'key', ignoreDuplicates: true });
+  const { error } = await db.from('operator_notices').upsert({ key, payload }, { onConflict: 'key', ignoreDuplicates: true }).abortSignal(timeout());
   if (error) throw new Error('operator_notice_enqueue_failed');
+}
+
+export type ReportResult = { submitted: number; listingReport: number; moderationReport: number };
+
+/**
+ * 書類の提出・毎朝の確認待ち・審査待ちを送信待ちに積む（判定は DB の enqueue_operator_reports が1文で行う）。
+ * 読めない・応答が来ない・結果の形が違うときは例外（「0件」と取り違えない）。
+ */
+export async function enqueueOperatorReports(db: SupabaseClient, now: Date, daily: boolean): Promise<ReportResult> {
+  const { data, error } = await db.rpc('enqueue_operator_reports', { p_now: now.toISOString(), p_daily: daily }).abortSignal(timeout());
+  if (error) throw new Error('operator_reports_failed');
+  const count = z.number().int().min(0);
+  return z.object({ submitted: count, listingReport: count, moderationReport: count }).strict().parse(data);
 }
 
 export type DeliveryResult = { sent: number; failed: number };
 
 /**
- * 送信待ちを送る。keys を渡せばその出来事だけ、省けば期間内の送信待ち全部（死活監視の回で使う）。
- * 1件ずつ「送信中」の印を条件付きで付けてから送るので、同時に動いても同じ通知を2回送らない。
- * 読めない・印を付けられないときは例外。送信が両方失敗したものは failed に数え、印の期限が切れたら送り直す。
+ * 送信待ちを送る。DB の claim_operator_notices が、ほかの回が掴んでいない行だけを1文で「送信中」にして返す
+ * （同時に動いても同じ行を2回送らない。送ろうとしていないもの→古い印のもの、の順なので届かない行が後ろを塞がない）。
+ * keys を渡せばその出来事だけを取り出して送る。
+ * 取り出せない・応答が来ないときは例外。送れなかった行・送信済みにできなかった行は failed に数えて次へ進む。
  */
 export async function deliverOperatorNotices(db: SupabaseClient, now: Date, keys?: string[]): Promise<DeliveryResult> {
-  const since = new Date(now.getTime() - RETRY_DAYS * 86400_000).toISOString();
-  const staleClaim = new Date(now.getTime() - CLAIM_LEASE_MS).toISOString();
-  let query = db.from('operator_notices').select('key,payload').is('sent_at', null).gte('created_at', since)
-    .or(`claimed_at.is.null,claimed_at.lt.${staleClaim}`)
-    // まだ送ろうとしていないもの → 送ろうとしたのが古いもの、の順。届かないものが先頭に居座って後ろを塞がない（Codex 指摘 ON-12）
-    .order('claimed_at', { ascending: true, nullsFirst: true }).order('created_at', { ascending: true }).limit(BATCH);
-  if (keys) query = query.in('key', keys);
-  const { data, error } = await query;
-  if (error) throw new Error('operator_notice_read_failed');
-  const rows = z.array(rowSchema).parse(data);
+  const { data, error } = await db.rpc('claim_operator_notices', { p_now: now.toISOString(), p_limit: BATCH, p_keys: keys ?? null }).abortSignal(timeout());
+  if (error || !Array.isArray(data)) throw new Error('operator_notice_read_failed');
   const result: DeliveryResult = { sent: 0, failed: 0 };
-  for (const row of rows) {
-    const claim = await db.from('operator_notices').update({ claimed_at: now.toISOString() })
-      .eq('key', row.key).is('sent_at', null).or(`claimed_at.is.null,claimed_at.lt.${staleClaim}`).select('key');
-    // 印を付けられない・結果が合わない行は失敗に数えて次の行へ進む（1行が後ろを塞がない・Codex 指摘 ON-12）
-    if (claim.error || !Array.isArray(claim.data)) { result.failed += 1; continue; }
-    if (claim.data.length === 0) continue; // ほかの回が送っている
-    // 印を付けた行がこの鍵の1行でなければ、書き込みの結果を信じない（Codex 指摘 ON-14）
-    const claimed = z.array(z.object({ key: z.literal(row.key) })).length(1).safeParse(claim.data);
-    if (!claimed.success) { result.failed += 1; continue; }
-    const payload = payloadSchema.safeParse(row.payload);
-    if (!payload.success) { result.failed += 1; continue; }
+  for (const raw of data) {
+    const row = claimedRow.safeParse(raw);
+    const payload = row.success ? payloadSchema.safeParse(row.data.payload) : null;
+    if (!row.success || !payload?.success) { result.failed += 1; continue; }
     const sent = await notifyOperator(payload.data as OperatorNotice);
     if (!sent.slack && !sent.email) { result.failed += 1; continue; }
-    const done = await db.from('operator_notices').update({ sent_at: new Date().toISOString() }).eq('key', row.key);
     // 送れたのに送信済みにできなかったときは、印の期限後に重ねて送ることがある（取りこぼしより重複を選ぶ）
+    const done = await db.from('operator_notices').update({ sent_at: new Date().toISOString() }).eq('key', row.data.key)
+      .abortSignal(timeout()).then((r) => r, () => ({ error: 'timeout' }));
     if (done.error) { result.failed += 1; continue; }
     result.sent += 1;
   }
   return result;
 }
+

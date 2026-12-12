@@ -52,11 +52,13 @@ export function payjpOperatorNotice(event: PayjpWebhookEvent): OperatorNotice | 
   if (!title) return null;
   const metadata = (event.data.metadata && typeof event.data.metadata === 'object' ? event.data.metadata : {}) as Record<string, unknown>;
   const facility = safe(metadata.facility_id, UUID);
+  // option_key が付いていれば有料オプション（知らない値でも広告枠と書かない・Codex 指摘 ON-09）。値は一覧にあるものだけ載せる
+  const isOption = typeof metadata.option_key === 'string'; // 振り分け（payjp-webhook.ts）と同じ判定
   const option = OPTION_KEYS.find((key) => key === metadata.option_key) ?? null;
   return {
     title,
     lines: [
-      { label: '対象', value: option ? `有料オプション（${option}）` : '広告枠' },
+      { label: '対象', value: option ? `有料オプション（${option}）` : isOption ? '有料オプション（種類を読めませんでした）' : '広告枠' },
       ...(facility ? [{ label: '店舗ID', value: facility }] : []),
       { label: '契約ID', value: safe(event.data.id, SUBSCRIPTION_ID) ?? '（不明）' },
       { label: 'イベントID', value: eventId },

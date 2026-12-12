@@ -29,9 +29,10 @@ jest.mock('@/lib/cron-logger', () => {
 jest.mock('@/lib/alert', () => ({ alertWarning: jest.fn() }));
 jest.mock('@/lib/cron-heartbeat', () => ({ getStaleCronJobs: jest.fn() }));
 jest.mock('@/lib/supabase-server', () => ({ createServiceRoleClient: jest.fn(() => ({ db: true })) }));
-jest.mock('@/lib/moderation-backlog', () => ({ enqueueModerationBacklog: jest.fn(async () => 0) }));
-jest.mock('@/lib/listing-evidence-backlog', () => ({ enqueueListingEvidenceNotices: jest.fn(async () => ({ submitted: 0, stale: 'skipped' })) }));
-jest.mock('@/lib/operator-notice-outbox', () => ({ deliverOperatorNotices: jest.fn(async () => ({ sent: 0, failed: 0 })) }));
+jest.mock('@/lib/operator-notice-outbox', () => ({
+  deliverOperatorNotices: jest.fn(async () => ({ sent: 0, failed: 0 })),
+  enqueueOperatorReports: jest.fn(async () => ({ submitted: 0, listingReport: 0, moderationReport: 0 })),
+}));
 jest.mock('@/lib/inquiry-backlog', () => ({
   ...jest.requireActual('@/lib/inquiry-backlog'),
   reportInquiryBacklog: jest.fn(),
@@ -141,7 +142,7 @@ test('実行履歴なしのみでも警告・応答・監査ログへ残す', as
     route: '/api/cron/cron-heartbeat', extra: { stale_jobs: [], missing_jobs: ['booking-reminder'] },
   });
   expect(logCronRun).toHaveBeenCalledWith('cron-heartbeat', 'success', expect.any(Date), {
-    processed: 1, meta: { stale: [], missing: ['booking-reminder'], queryErrors: [], inquiryBacklog: 'skipped', evidence: { submitted: 0, stale: 'skipped' }, moderationBacklog: 'skipped', operatorNotices: { sent: 0, failed: 0 } },
+    processed: 1, meta: { stale: [], missing: ['booking-reminder'], queryErrors: [], inquiryBacklog: 'skipped', operatorReports: { submitted: 0, listingReport: 0, moderationReport: 0 }, operatorNotices: { sent: 0, failed: 0 } },
   });
 });
 
@@ -208,56 +209,34 @@ describe('運営宛お問い合わせの対応漏れ確認（日本時間 9:07 �
   });
 });
 
-describe('店舗確認の書類（毎回確認し、朝の回は確認待ちも）', () => {
-  const { enqueueListingEvidenceNotices } = require('@/lib/listing-evidence-backlog') as { enqueueListingEvidenceNotices: jest.Mock };
+describe('運営に知らせる出来事（書類の提出は毎回、確認待ち・審査待ちは朝の回）', () => {
+  const { enqueueOperatorReports, deliverOperatorNotices } = jest.requireMock('@/lib/operator-notice-outbox') as { enqueueOperatorReports: jest.Mock; deliverOperatorNotices: jest.Mock };
   beforeEach(() => {
     (getStaleCronJobs as jest.Mock).mockResolvedValue({ stale: [], queryErrors: [] });
     (reportInquiryBacklog as jest.Mock).mockResolvedValue({ unreplied: 0, repliedOpen: 0 });
   });
 
-  test('毎回確認し、9:07 の回だけ朝の報告を求める。積んだ数を meta に残す', async () => {
+  test('毎回積み、9:07 の回だけ朝の報告を求める。積んだ数を meta に残す', async () => {
     jest.setSystemTime(new Date('2026-11-26T00:07:00Z'));
-    enqueueListingEvidenceNotices.mockResolvedValueOnce({ submitted: 1, stale: 2 });
+    enqueueOperatorReports.mockResolvedValueOnce({ submitted: 1, listingReport: 1, moderationReport: 0 });
     await GET(makeRequest());
-    expect(enqueueListingEvidenceNotices).toHaveBeenCalledWith({ db: true }, expect.any(Date), { dailyReport: true });
+    expect(enqueueOperatorReports).toHaveBeenCalledWith({ db: true }, expect.any(Date), true);
     expect(logCronRun).toHaveBeenLastCalledWith('cron-heartbeat', 'success', expect.any(Date),
-      expect.objectContaining({ meta: expect.objectContaining({ evidence: { submitted: 1, stale: 2 } }) }));
+      expect.objectContaining({ meta: expect.objectContaining({ operatorReports: { submitted: 1, listingReport: 1, moderationReport: 0 } }) }));
     jest.setSystemTime(new Date('2026-11-26T03:37:00Z'));
     await GET(makeRequest());
-    expect(enqueueListingEvidenceNotices).toHaveBeenLastCalledWith({ db: true }, expect.any(Date), { dailyReport: false });
+    expect(enqueueOperatorReports).toHaveBeenLastCalledWith({ db: true }, expect.any(Date), false);
   });
 
-  test('確認できなければ run を error で記録する', async () => {
+  test('積めなくても送信待ちは送り、run を error で記録する', async () => {
     jest.setSystemTime(new Date('2026-11-26T03:37:00Z'));
-    enqueueListingEvidenceNotices.mockRejectedValueOnce(new Error('db down'));
+    enqueueOperatorReports.mockRejectedValueOnce(new Error('db down'));
+    deliverOperatorNotices.mockClear();
     const res = await GET(makeRequest());
     expect(res.status).toBe(200);
+    expect(deliverOperatorNotices).toHaveBeenCalled();
     expect(logCronRun).toHaveBeenCalledWith('cron-heartbeat', 'error', expect.any(Date),
-      expect.objectContaining({ error_msg: '店舗確認の書類を確認できませんでした', meta: expect.objectContaining({ evidence: 'failed' }) }));
-  });
-});
-
-describe('審査待ちの投稿（日本時間 9:07 の回だけ）', () => {
-  const { enqueueModerationBacklog } = jest.requireMock('@/lib/moderation-backlog') as { enqueueModerationBacklog: jest.Mock };
-  beforeEach(() => {
-    (getStaleCronJobs as jest.Mock).mockResolvedValue({ stale: [], queryErrors: [] });
-    (reportInquiryBacklog as jest.Mock).mockResolvedValue({ unreplied: 0, repliedOpen: 0 });
-  });
-
-  test('9:07 の回は件数を meta に残す', async () => {
-    jest.setSystemTime(new Date('2026-11-26T00:07:00Z'));
-    enqueueModerationBacklog.mockResolvedValueOnce(3);
-    await GET(makeRequest());
-    expect(logCronRun).toHaveBeenLastCalledWith('cron-heartbeat', 'success', expect.any(Date),
-      expect.objectContaining({ meta: expect.objectContaining({ moderationBacklog: 3 }) }));
-  });
-
-  test('数えられなければ run を error で記録する', async () => {
-    jest.setSystemTime(new Date('2026-11-26T00:07:00Z'));
-    enqueueModerationBacklog.mockRejectedValueOnce(new Error('db down'));
-    await GET(makeRequest());
-    expect(logCronRun).toHaveBeenCalledWith('cron-heartbeat', 'error', expect.any(Date),
-      expect.objectContaining({ error_msg: '審査待ちの投稿を数えられませんでした', meta: expect.objectContaining({ moderationBacklog: 'failed' }) }));
+      expect.objectContaining({ error_msg: '運営に知らせる出来事（書類の提出・確認待ち・審査待ち）を確認できませんでした', meta: expect.objectContaining({ operatorReports: 'failed' }) }));
   });
 });
 

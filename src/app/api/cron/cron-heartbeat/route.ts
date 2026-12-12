@@ -16,9 +16,7 @@ import { getStaleCronJobs } from '@/lib/cron-heartbeat';
 import { summarizeDependencyError } from '@/lib/err';
 import { createServiceRoleClient } from '@/lib/supabase-server';
 import { isInquiryBacklogReportTime, reportInquiryBacklog, claimInquiryBacklogReport } from '@/lib/inquiry-backlog';
-import { enqueueListingEvidenceNotices } from '@/lib/listing-evidence-backlog';
-import { enqueueModerationBacklog } from '@/lib/moderation-backlog';
-import { deliverOperatorNotices, type DeliveryResult } from '@/lib/operator-notice-outbox';
+import { deliverOperatorNotices, enqueueOperatorReports, type DeliveryResult, type ReportResult } from '@/lib/operator-notice-outbox';
 import type { SupabaseClient } from '@supabase/supabase-js';
 
 export const dynamic = 'force-dynamic';
@@ -80,38 +78,29 @@ export async function GET(request: Request) {
     // 積めない・送れないときは run を error にして黙らない（送信待ちに残り、次の回が送り直す）。
     const dailyReport = isInquiryBacklogReportTime(startedAt);
     const operatorDb = createServiceRoleClient() as SupabaseClient;
-    let evidence: Awaited<ReturnType<typeof enqueueListingEvidenceNotices>> | 'failed' = 'failed';
-    let moderationBacklog: number | 'failed' | 'skipped' = 'skipped';
+    let reports: ReportResult | 'failed' = 'failed';
     let delivery: DeliveryResult | 'failed' = 'failed';
     try {
-      evidence = await enqueueListingEvidenceNotices(operatorDb, startedAt, { dailyReport });
+      reports = await enqueueOperatorReports(operatorDb, startedAt, dailyReport);
     } catch (e) {
-      console.error('[cron-heartbeat] listing evidence check failed', { errorMessage: summarizeDependencyError(e) });
+      console.error('[cron-heartbeat] operator reports failed', { errorMessage: summarizeDependencyError(e) });
     }
-    if (dailyReport) {
-      try {
-        moderationBacklog = await enqueueModerationBacklog(operatorDb, startedAt);
-      } catch (e) {
-        console.error('[cron-heartbeat] moderation backlog check failed', { errorMessage: summarizeDependencyError(e) });
-        moderationBacklog = 'failed';
-      }
-    }
+    // 積めなかった回でも、既に積まれている送信待ちは送る
     try {
       delivery = await deliverOperatorNotices(operatorDb, startedAt);
     } catch (e) {
       console.error('[cron-heartbeat] operator notice delivery failed', { errorMessage: summarizeDependencyError(e) });
     }
-    const operatorFailed = evidence === 'failed' || moderationBacklog === 'failed' || delivery === 'failed' || delivery.failed > 0;
+    const operatorFailed = reports === 'failed' || delivery === 'failed' || delivery.failed > 0;
     const failed = queryErrors.length > 0 || inquiryBacklog === 'failed' || operatorFailed;
 
     await logCronRun(SELF, failed ? 'error' : 'success', startedAt, {
       processed: stale.length + missing.length,
       ...(queryErrors.length > 0 ? { error_msg: 'cron 実行履歴を取得できず死活を判定できませんでした' }
         : inquiryBacklog === 'failed' ? { error_msg: '運営宛お問い合わせの対応漏れを確認できませんでした' }
-        : evidence === 'failed' ? { error_msg: '店舗確認の書類を確認できませんでした' }
-        : moderationBacklog === 'failed' ? { error_msg: '審査待ちの投稿を数えられませんでした' }
+        : reports === 'failed' ? { error_msg: '運営に知らせる出来事（書類の提出・確認待ち・審査待ち）を確認できませんでした' }
         : operatorFailed ? { error_msg: '運営への通知を送れませんでした（送信待ちに残っています）' } : {}),
-      meta: { stale: stale.map((s) => s.name), missing: missing.map((s) => s.name), queryErrors, inquiryBacklog, evidence, moderationBacklog, operatorNotices: delivery },
+      meta: { stale: stale.map((s) => s.name), missing: missing.map((s) => s.name), queryErrors, inquiryBacklog, operatorReports: reports, operatorNotices: delivery },
     });
     return NextResponse.json({ stale: stale.map((s) => s.name), missing: missing.map((s) => s.name), queryErrors }, { status: queryErrors.length > 0 ? 503 : 200 });
   } catch (e) {

@@ -24,4 +24,153 @@ ALTER TABLE public.operator_notices ENABLE ROW LEVEL SECURITY;
 -- ブラウザからは読み書きさせない（ポリシーは作らない）。サーバーの service_role だけが使う。
 REVOKE ALL ON TABLE public.operator_notices FROM PUBLIC, anon, authenticated, service_role;
 GRANT SELECT, INSERT, UPDATE ON TABLE public.operator_notices TO service_role;
+
+-- 送信待ちを取り出す。まだ送ろうとしていないもの → 送ろうとしたのが古いもの、の順に、
+-- ほかの回が掴んでいない行だけを1文で「送信中」にして返す（同時に動いても同じ行を2回返さない。
+-- p_keys を渡せばその出来事だけを取り出す（PAY.JP の受信直後の送信用）。
+-- 1行ずつ印を付ける作りでは、印を付けられない行が後ろを塞いだ・Codex 指摘 ON-12）。
+CREATE FUNCTION public.claim_operator_notices(p_now timestamptz, p_limit integer, p_keys text[] DEFAULT NULL)
+RETURNS TABLE (key text, payload jsonb)
+LANGUAGE sql
+SECURITY INVOKER
+SET search_path = ''
+AS $$
+  UPDATE public.operator_notices n
+     SET claimed_at = p_now
+   WHERE n.key IN (
+     SELECT c.key FROM public.operator_notices c
+      WHERE c.sent_at IS NULL
+        AND c.created_at >= p_now - interval '7 days'
+        AND (c.claimed_at IS NULL OR c.claimed_at < p_now - interval '10 minutes')
+        AND (p_keys IS NULL OR c.key = ANY (p_keys))
+      ORDER BY c.claimed_at ASC NULLS FIRST, c.created_at ASC
+      LIMIT least(greatest(p_limit, 1), 100)
+      FOR UPDATE SKIP LOCKED)
+  RETURNING n.key, n.payload;
+$$;
+REVOKE ALL ON FUNCTION public.claim_operator_notices(timestamptz, integer, text[]) FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.claim_operator_notices(timestamptz, integer, text[]) TO service_role;
+
+-- 運営に知らせる出来事を送信待ちに積む（死活監視の回ごと）。判定はすべてこの1文の SQL で行い、
+-- アプリで書類・店舗・承認・保存先をページ送りで読み合わせる作りをやめた
+-- （読み合わせの途中の欠け・形の違い・応答待ちが通知漏れや欠けた報告を生んだ・Codex 指摘 ON-02・07・16・17）。
+-- 保存されたかどうかの正は storage.objects（承認・公開の判定 guard_listing_publication_verification と同じ）。
+--  1. 書類の提出：保存先に実物があり、保存から48時間以内の書類を書類ごとに1回。
+--  2. p_daily のとき（毎朝）：保存から24時間以上確認されていない書類のある店舗と、承認後に店舗名・所在地が変わった店舗を1日1件。
+--  3. p_daily のとき（毎朝）：審査待ちの投稿（moderation_queue の pending・escalated）を種類ごとに1日1件。
+-- 積んだ件数を返す。個人情報は入れない（店舗名・店舗ID・件数だけ）。
+CREATE FUNCTION public.enqueue_operator_reports(p_now timestamptz, p_daily boolean)
+RETURNS jsonb
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = ''
+AS $$
+DECLARE
+  v_day text := to_char(p_now AT TIME ZONE 'Asia/Tokyo', 'YYYY-MM-DD');
+  v_submitted integer;
+  v_listing integer := 0;
+  v_moderation integer := 0;
+  v_shops jsonb;
+  v_shop_count integer;
+  v_types jsonb;
+  v_total integer;
+BEGIN
+  WITH uploaded AS (
+    SELECT d.id, d.facility_id, o.created_at AS uploaded_at
+      FROM public.listing_verification_documents d
+      JOIN storage.objects o ON o.bucket_id = 'listing-verification' AND o.name = d.object_path
+  ), added AS (
+    INSERT INTO public.operator_notices (key, payload)
+    SELECT 'listing-evidence:' || u.id,
+           jsonb_build_object(
+             'title', '店舗確認の書類が提出されました',
+             'lines', jsonb_build_array(jsonb_build_object('label', '店舗',
+               'value', coalesce(left(nullif(btrim(f.name), ''), 40), CASE WHEN f.id IS NULL THEN '（店舗が見つかりません）' ELSE '（店舗名なし）' END)
+                        || '（店舗ID ' || u.facility_id || '）')),
+             'adminPath', '/admin/registrations')
+      FROM uploaded u
+      LEFT JOIN public.facility_profiles f ON f.id = u.facility_id
+     WHERE u.uploaded_at > p_now - interval '48 hours'
+       AND u.uploaded_at <= p_now
+    ON CONFLICT ON CONSTRAINT operator_notices_pkey DO NOTHING
+    RETURNING 1)
+  SELECT count(*) INTO v_submitted FROM added;
+
+  IF NOT p_daily THEN
+    RETURN jsonb_build_object('submitted', v_submitted, 'listingReport', 0, 'moderationReport', 0);
+  END IF;
+
+  -- 確認待ち（保存から24時間以上、承認に含まれていない書類）と、承認後の店舗情報の変更
+  WITH uploaded AS (
+    SELECT d.id, d.facility_id, o.created_at AS uploaded_at
+      FROM public.listing_verification_documents d
+      JOIN storage.objects o ON o.bucket_id = 'listing-verification' AND o.name = d.object_path
+  ), stale AS (
+    SELECT u.facility_id, 'stale' AS reason
+      FROM uploaded u
+      LEFT JOIN public.listing_verification_approvals a ON a.facility_id = u.facility_id
+     WHERE u.uploaded_at <= p_now - interval '24 hours'
+       AND NOT (u.id = ANY (coalesce(a.document_ids, '{}'::uuid[])))
+  ), changed AS (
+    SELECT a.facility_id, 'changed' AS reason
+      FROM public.listing_verification_approvals a
+      JOIN public.facility_profiles f ON f.id = a.facility_id
+     WHERE a.facility_identity IS DISTINCT FROM
+           jsonb_build_object('name', f.name, 'prefecture', f.prefecture, 'city', f.city, 'address', f.address)
+  ), shops AS (
+    SELECT s.facility_id, min(s.reason) AS reason
+      FROM (SELECT * FROM stale UNION ALL SELECT * FROM changed) s
+     GROUP BY s.facility_id
+  ), ranked AS (
+    SELECT sh.facility_id, sh.reason, f.name,
+           row_number() OVER (ORDER BY sh.reason, f.name NULLS LAST, sh.facility_id) AS n
+      FROM shops sh LEFT JOIN public.facility_profiles f ON f.id = sh.facility_id
+  )
+  SELECT count(*)::integer,
+         coalesce(jsonb_agg(jsonb_build_object(
+           'label', CASE r.reason WHEN 'changed' THEN '承認後に店舗情報が変更' ELSE '書類の確認待ち（24時間以上）' END,
+           'value', coalesce(left(nullif(btrim(r.name), ''), 40), CASE WHEN r.name IS NULL THEN '（店舗が見つかりません）' ELSE '（店舗名なし）' END)
+                    || '（店舗ID ' || r.facility_id || '）') ORDER BY r.n) FILTER (WHERE r.n <= 10), '[]'::jsonb)
+    INTO v_shop_count, v_shops
+    FROM ranked r;
+
+  IF v_shop_count > 0 THEN
+    IF v_shop_count > 10 THEN
+      v_shops := v_shops || jsonb_build_array(jsonb_build_object('label', 'ほか', 'value', (v_shop_count - 10) || '店舗'));
+    END IF;
+    INSERT INTO public.operator_notices (key, payload)
+    VALUES ('daily:listing-evidence:' || v_day, jsonb_build_object(
+      'title', '店舗確認の書類で対応が必要な店舗が' || v_shop_count || '店舗あります',
+      'lines', v_shops, 'adminPath', '/admin/registrations'))
+    ON CONFLICT ON CONSTRAINT operator_notices_pkey DO NOTHING;
+    GET DIAGNOSTICS v_listing = ROW_COUNT;
+  END IF;
+
+  SELECT coalesce(jsonb_agg(jsonb_build_object('label', t.label, 'value', t.n || '件') ORDER BY t.ord), '[]'::jsonb)
+    INTO v_types
+    FROM (
+      SELECT CASE q.content_type WHEN 'review' THEN '口コミ' WHEN 'photo' THEN '写真'
+                                 WHEN 'qa_answer' THEN 'Q&A の回答' WHEN 'blog_comment' THEN 'ブログのコメント'
+                                 ELSE 'その他' END AS label,
+             CASE q.content_type WHEN 'review' THEN 1 WHEN 'photo' THEN 2 WHEN 'qa_answer' THEN 3 WHEN 'blog_comment' THEN 4 ELSE 5 END AS ord,
+             count(*) AS n
+        FROM public.moderation_queue q
+       WHERE q.status IN ('pending', 'escalated')
+       GROUP BY 1, 2) t;
+  SELECT count(*)::integer INTO v_total FROM public.moderation_queue WHERE status IN ('pending', 'escalated');
+
+  IF v_total > 0 THEN
+    INSERT INTO public.operator_notices (key, payload)
+    VALUES ('daily:moderation:' || v_day, jsonb_build_object(
+      'title', '審査待ちの投稿が' || v_total || '件あります（通報・自動検知・表現の確認）',
+      'lines', v_types, 'adminPath', '/admin/moderation'))
+    ON CONFLICT ON CONSTRAINT operator_notices_pkey DO NOTHING;
+    GET DIAGNOSTICS v_moderation = ROW_COUNT;
+  END IF;
+
+  RETURN jsonb_build_object('submitted', v_submitted, 'listingReport', v_listing, 'moderationReport', v_moderation);
+END;
+$$;
+REVOKE ALL ON FUNCTION public.enqueue_operator_reports(timestamptz, boolean) FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.enqueue_operator_reports(timestamptz, boolean) TO service_role;
 COMMIT;

@@ -32,8 +32,10 @@ test('有料オプションと広告枠を分け、形の確かな ID だけを�
     whereToCheck: expect.any(String),
   });
   expect(payjpOperatorNotice(ev('subscription.deleted', { id: 'sub_<@U1>', metadata: { option_key: 'Bad Key', facility_id: 'x' } }))!.lines).toEqual([
-    { label: '対象', value: '広告枠' }, { label: '契約ID', value: '（不明）' }, { label: 'イベントID', value: 'evnt_1' },
+    { label: '対象', value: '有料オプション（種類を読めませんでした）' }, { label: '契約ID', value: '（不明）' }, { label: 'イベントID', value: 'evnt_1' },
   ]);
+  // option_key が文字列でなければ、振り分けと同じく広告枠（ON-09）
+  expect(payjpOperatorNotice(ev('subscription.deleted', { metadata: { option_key: 1 } }))!.lines[0].value).toBe('広告枠');
   expect(payjpOperatorNotice(ev('subscription.canceled', { metadata: 'x' }))!.lines[0].value).toBe('広告枠');
 });
 

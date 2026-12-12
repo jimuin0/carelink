@@ -8092,6 +8092,14 @@ export type Database = {
           visit_count: number
         }[]
       }
+      claim_operator_notices: {
+        Args: { p_keys?: string[]; p_limit: number; p_now: string }
+        Returns: { key: string; payload: Json }[]
+      }
+      enqueue_operator_reports: {
+        Args: { p_daily: boolean; p_now: string }
+        Returns: Json
+      }
       get_user_points_balance: { Args: { p_user_id: string }; Returns: number }
       gettransactionid: { Args: never; Returns: unknown }
       grant_user_package_atomic: {
