@@ -20,7 +20,51 @@
 4. 転送先が未登録なら、自動・手動どちらの配信も始まらない。
 
 ## 検査
-`node --test tools/cloudflare/*.test.mjs` 55 件合格。tsc・lint 合格。
+`node --test tools/cloudflare/*.test.mjs` 58 件合格。tsc・lint 合格。
 
 ## 本番への反映（本人に確認する）
 秘密値 `SUPPORT_MAIL_FORWARD_TO` の登録 → マージ・配信 → Email Routing の support@ の宛先を Worker に切替 → 試験メールで Gmail と Slack の両方を確認。
+
+## Claude経由のCodex判定（2026-12-12T11:42:55+09:00・0dc8d90141f3）
+
+- 判定（codex-review の台帳）: 不合格
+- 検査の種類・モデル・深さ: 全体・gpt-6.2-sol・high
+- 対象SHA: `0dc8d90141f3ab482a33802743589e71b60c4d5c`
+
+Codex の最終出力（全文）:
+
+````text
+{
+  "verdict": "fail",
+  "target_sha": "0dc8d90141f3ab482a33802743589e71b60c4d5c",
+  "summary": "過去の指摘8件の再現例はすべて解消していました。追加試験で、壊れたMIME件名の受理、HTTP 429の待機時間の誤り、受付条件を満たすHTTP 2xx応答の誤判定を再現したため、不合格です。",
+  "scope": "origin/main（66700930f77d5b58026f936df3513c104d2d0015）からの全差分8ファイル、受け渡し記録2冊、配信設定、生成Workerを確認しました。外部通信なしのworkerd試験で、転送順序、転送失敗時の例外、受信時刻、本文・添付の除外、件名、Slack応答、既存fetch・queueの配線を確認しました。模擬CLIで自動・手動の配信前検査が転送先未登録時に停止することを確認しました。型検査、lint、lint:debt、Workerのローカルビルドは通過しました。Cloudflare既存試験は55件中53件通過し、ローカルソケットの権限制約で失敗した2件はソケットを使わないworkerdの代替試験で通過しました。Jestは19,844件中19,839件通過、分岐カバレッジ100%で、残り5件は同じソケット制約で失敗しました。",
+  "findings": [
+    {
+      "id": "SUPMAIL-03",
+      "kind": "件名処理",
+      "severity": "low",
+      "detail": "tools/cloudflare/support-mail.ts:34–46。RFC 2047のencoded-wordとして不正な空のB・Q符号、75文字を超える語、Q符号内に非ASCII文字を直接含む語を受理します。workerdでは `=?UTF-8?B??=` が「件名なし」、`=?UTF-8?Q??= x` が「x」、`=?ISO-8859-1?Q?café?=` が「café」と表示されました。いずれも記録の規則では件名全体を「件名を読めませんでした」と表示する入力です。"
+    },
+    {
+      "id": "SUPMAIL-02",
+      "kind": "再試行",
+      "severity": "low",
+      "detail": "tools/cloudflare/support-mail.ts:116–118。Retry-AfterをNumberで変換するため、秒数として不正な `0x10`、`1e1`、`0.5`、`+1` を有効とみなし、初回の既定待機2秒がそれぞれ16秒、10秒、0.5秒、1秒に変わりました。さらに309桁の正の整数では変換結果がInfinityとなり、上限の30秒を適用せず2秒で再試行しました。過去に指摘された0秒と通常の整数に対する30秒上限は確認済みです。"
+    },
+    {
+      "id": "SUPMAIL-09",
+      "kind": "応答判定",
+      "severity": "low",
+      "detail": "tools/cloudflare/support-mail.ts:122–127。最新の受け渡し記録では、2xxかつ本文のokがtrueでtsが空でない応答は受付条件を満たします。workerdで同じ有効なJSONを返すとHTTP 200は成功しましたが、201・202・203・206は本文を確認する前に失敗と判定されました。"
+    }
+  ]
+}
+````
+
+## 指摘への対応（この記録の1回目の判定・0dc8d901）
+| ID | 対応 |
+|---|---|
+| SUPMAIL-03 | 符号の部分が空の語、75字を超える語、Q 符号に印字可能な ASCII 以外を含む語は読めない語として扱う。 |
+| SUPMAIL-02 | Retry-After は 0 以上の整数だけを認める（16進・指数・小数・符号は既定の待ち時間）。大きすぎる値は30秒。 |
+| SUPMAIL-09 | 2xx で受付（ok=true・ts あり）を確かめられれば成功（200 に限らない）。 |

@@ -21,7 +21,7 @@ test('件名の MIME 表記（UTF-8 の B・Q）を戻す', () => {
   assert.equal(m.decodeMimeHeader('plain'), 'plain');
   assert.equal(m.decodeMimeHeader('=?x-unknown?B?AAAA?='), null);
   assert.equal(m.decodeMimeHeader('=?UTF-8*ja?B?5pel5pys6Kqe?='), '日本語');
-  for (const bad of ['=?UTF-8?Q?=ZZ?=', '=?UTF-8?X?abc?=', '=?UTF-8?B?44GK', '=?UTF-8?B?!!!!?=', 'Re: =?UTF-8']) assert.equal(m.decodeMimeHeader(bad), null, bad);
+  for (const bad of ['=?UTF-8?Q?=ZZ?=', '=?UTF-8?X?abc?=', '=?UTF-8?B?44GK', '=?UTF-8?B?!!!!?=', 'Re: =?UTF-8', '=?UTF-8?B??=', '=?UTF-8?Q??= x', '=?ISO-8859-1?Q?caf\u00e9?=', `=?UTF-8?Q?${'a'.repeat(70)}?=`]) assert.equal(m.decodeMimeHeader(bad), null, bad);
   assert.equal(m.decodeMimeHeader('=?UTF-8?Q?Example:_=3D=3FUTF-8=3F?='), 'Example: =?UTF-8?');
   assert.equal(m.decodeMimeHeader('Query?= =?UTF-8?Q?Updated?='), 'Query?= Updated');
   assert.equal(m.decodeMimeHeader('a  b'), 'a  b');
@@ -78,6 +78,19 @@ test('429 は Retry-After だけ待ってやり直す（上限30秒）', async (
   const zero = async () => { calls += 1; return calls === 1 ? new Response('', { status: 429, headers: { 'retry-after': '0' } }) : slackOk(); };
   assert.equal(await m.notifySupportMail(mail('x'), env, { fetchImpl: zero, now: NOW, wait: async (ms) => { waits.push(ms); } }), true);
   assert.deepEqual(waits, [0]);
+  for (const [value, expected] of [['0x10', 2000], ['1e1', 2000], ['0.5', 2000], ['+1', 2000], ['9'.repeat(309), 30000]]) {
+    calls = 0; waits.length = 0;
+    const odd = async () => { calls += 1; return calls === 1 ? new Response('', { status: 429, headers: { 'retry-after': value } }) : slackOk(); };
+    assert.equal(await m.notifySupportMail(mail('x'), env, { fetchImpl: odd, now: NOW, wait: async (ms) => { waits.push(ms); } }), true);
+    assert.deepEqual(waits, [expected], value);
+  }
+});
+
+test('2xx で受付を確かめられれば成功', async () => {
+  for (const status of [200, 201, 202, 203, 206]) {
+    const ok = async () => new Response(JSON.stringify({ ok: true, ts: '1700000000.000100' }), { status });
+    assert.equal(await m.notifySupportMail(mail('x'), env, { fetchImpl: ok, now: NOW, wait: noWait }), true, String(status));
+  }
 });
 
 test('リダイレクトは追わずに失敗にする', async () => {
@@ -108,7 +121,7 @@ test('件名なし・読めない件名・Slack の記号・長い件名を安�
   assert.match(m.supportMailText(mail(undefined), NOW), /件名：（件名なし）/);
   assert.match(m.supportMailText(mail('=?x-unknown?B?AAAA?='), NOW), /件名：（件名を読めませんでした）/);
   assert.match(m.supportMailText(mail('<!channel> a&b\tc'), NOW), /件名：&lt;!channel&gt; a&amp;b c/);
-  const long = m.supportMailText(mail(`=?UTF-8?B?${Buffer.from('あ'.repeat(200)).toString('base64')}?=`), NOW).split('\n')[2];
+  const long = m.supportMailText(mail(Array.from({ length: 20 }, () => `=?UTF-8?B?${Buffer.from('あ'.repeat(10)).toString('base64')}?=`).join(' ')), NOW).split('\n')[2];
   assert.equal(long, `件名：${'あ'.repeat(119)}…`);
 });
 

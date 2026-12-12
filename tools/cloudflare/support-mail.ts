@@ -31,11 +31,12 @@ const SLACK_ATTEMPTS = 3;
 
 // RFC 2047：encoded-word は空白で区切られた1語として現れる。語ごとに判定し、
 // 復号した結果をもう一度調べることはしない（復号後の文字に「=?」があっても正しい件名）。
-const ENCODED_WORD = /^=\?([^?*\s]+)(?:\*[^?\s]*)?\?([BbQq])\?([^?\s]*)\?=$/;
+const ENCODED_WORD = /^=\?([^?*\s]+)(?:\*[^?\s]*)?\?([BbQq])\?([^?\s]+)\?=$/;
 const BASE64 = /^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/;
-const Q_TEXT = /^(?:[^=]|=[0-9A-Fa-f]{2})*$/;
+const Q_TEXT = /^(?:[\x21-\x3C\x3E\x40-\x7E]|=[0-9A-Fa-f]{2})+$/; // 印字可能な ASCII（= ? 空白を除く）か =XX
 
 function decodeWord(word: string): string | null {
+  if (word.length > 75) return null; // RFC 2047 の1語の上限
   const m = ENCODED_WORD.exec(word);
   if (!m) return null;
   const [, charset, enc, text] = m;
@@ -114,12 +115,13 @@ async function postOnce(env: SupportMailEnv, text: string, fetchImpl: Fetch): Pr
     return { kind: 'retry' }; // 送れたか分からないのは通信が切れたときだけ
   }
   if (res.status === 429) {
-    const seconds = Number(res.headers.get('retry-after'));
-    return { kind: 'retry', afterMs: res.headers.get('retry-after') !== null && res.headers.get('retry-after')!.trim() !== '' && Number.isFinite(seconds) && seconds >= 0 ? Math.min(seconds * 1000, RETRY_AFTER_MAX_MS) : undefined };
+    // Retry-After は 0 以上の整数の秒数だけを認める（16進・指数・小数・符号は既定の待ち時間）
+    const raw = res.headers.get('retry-after')?.trim() ?? '';
+    return { kind: 'retry', afterMs: /^\d+$/.test(raw) ? (raw.length > 5 ? RETRY_AFTER_MAX_MS : Math.min(Number(raw) * 1000, RETRY_AFTER_MAX_MS)) : undefined };
   }
   if (res.status >= 500) return { kind: 'retry' };
   if (res.type === 'opaqueredirect' || (res.status >= 300 && res.status < 400)) return { kind: 'fail' };
-  if (res.status !== 200) return { kind: 'fail' };
+  if (res.status < 200 || res.status > 299) return { kind: 'fail' };
   // 受け付けた後の応答が壊れていても送り直さない（重ねて投稿しない）
   const json: unknown = await res.json().catch(() => null);
   if (typeof json !== 'object' || json === null) return { kind: 'fail' };
