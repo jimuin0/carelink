@@ -117,8 +117,17 @@ describe('deliverOperatorNotices', () => {
     ['取り出せない', { error: { message: 'x' } }],
     ['応答が来ない', { reject: true }],
     ['応答が配列でない', { data: null }],
-  ])('最初の取り出しが %s ときは例外', async (_l, result) => {
-    await expect(deliverOperatorNotices(fakeDb([result as Result]).db, NOW)).rejects.toThrow();
+  ])('最初の取り出しが %s ときも例外にせず失敗1件・送り残しで返す（ON-29）', async (_l, result) => {
+    expect(await deliverOperatorNotices(fakeDb([result as Result]).db, NOW)).toEqual({ sent: 0, failed: 1, deferred: true });
+  });
+
+  test('最初の取り出しが応答しなくても例外にせず失敗1件・送り残しで返す（ON-29）', async () => {
+    jest.useFakeTimers();
+    const db = { rpc: () => ({ abortSignal: () => new Promise(() => {}) }) } as never;
+    const p = deliverOperatorNotices(db, NOW, undefined, 40_000);
+    await jest.advanceTimersByTimeAsync(60_000);
+    expect(await p).toEqual({ sent: 0, failed: 1, deferred: true });
+    jest.useRealTimers();
   });
 
   test('2回目以降の取り出しに失敗したら失敗に数えて止める（送り残しとして返す）', async () => {

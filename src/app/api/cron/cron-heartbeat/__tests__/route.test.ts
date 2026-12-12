@@ -318,13 +318,33 @@ describe('運営への通知の送信待ち（毎回送り直す）', () => {
   });
 
   test.each([
-    ['届かなかった通知がある（ON-12）', () => deliverOperatorNotices.mockResolvedValueOnce({ sent: 0, failed: 1, skipped: 0 })],
-    ['送信待ちを読めない', () => deliverOperatorNotices.mockRejectedValueOnce(new Error('db down'))],
-  ])('%s ときは run を error で記録する', async (_l, arrange) => {
+    ['届かなかった通知がある（ON-12）', () => deliverOperatorNotices.mockResolvedValueOnce({ sent: 0, failed: 1 }), { sent: 0, failed: 1 }],
+    ['取り出し失敗・送り残しがある（ON-29）', () => deliverOperatorNotices.mockResolvedValueOnce({ sent: 0, failed: 1, deferred: true }), { sent: 0, failed: 1, deferred: true }],
+    ['送り残しがある（ON-12）', () => deliverOperatorNotices.mockResolvedValueOnce({ sent: 1, failed: 0, deferred: true }), { sent: 1, failed: 0, deferred: true }],
+    ['送信待ちを読めない', () => deliverOperatorNotices.mockRejectedValueOnce(new Error('db down')), 'failed'],
+  ])('%s ときは run を error で記録し meta に内訳を残す', async (_l, arrange, expectedNotices) => {
     arrange();
     await GET(makeRequest());
     expect(logCronRun).toHaveBeenCalledWith('cron-heartbeat', 'error', expect.any(Date),
-      expect.objectContaining({ error_msg: '運営への通知を送れませんでした（送信待ちに残っています）' }));
+      expect.objectContaining({
+        error_msg: '運営への通知を送れませんでした（送信待ちに残っています）',
+        meta: expect.objectContaining({ operatorNotices: expectedNotices }),
+      }));
+  });
+
+  test('1件目の取り出し失敗でも例外にならず error 記録の meta に内訳が残る（ON-29）', async () => {
+    const actualDeliver = jest.requireActual('@/lib/operator-notice-outbox').deliverOperatorNotices;
+    const failingDb = {
+      rpc: () => ({ abortSignal: () => Promise.resolve({ data: null, error: { message: 'db down' } }) }),
+    };
+    (createServiceRoleClient as jest.Mock).mockReturnValueOnce(failingDb);
+    deliverOperatorNotices.mockImplementationOnce(actualDeliver);
+    await GET(makeRequest());
+    expect(logCronRun).toHaveBeenCalledWith('cron-heartbeat', 'error', expect.any(Date),
+      expect.objectContaining({
+        error_msg: '運営への通知を送れませんでした（送信待ちに残っています）',
+        meta: expect.objectContaining({ operatorNotices: { sent: 0, failed: 1, deferred: true } }),
+      }));
   });
 });
 

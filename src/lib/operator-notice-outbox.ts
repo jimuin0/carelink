@@ -100,7 +100,7 @@ export type DeliveryResult = { sent: number; failed: number; deferred?: true };
  * 送信待ちを送る。DB の claim_operator_notices が、ほかの回が掴んでいない行だけを1文で「送信中」にして返す
  * （同時に動いても同じ行を2回送らない。送ろうとしていないもの→古い印のもの、の順なので届かない行が後ろを塞がない）。
  * keys を渡せばその出来事だけを取り出して送る。
- * 取り出せない・応答が来ないときは例外。送れなかった行・送信済みにできなかった行は failed に数えて次へ進む。
+ * 取り出せない・応答が来ないときは例外にせず、失敗1件を数えて送り残し（deferred: true）で返す。送れなかった行・送信済みにできなかった行は failed に数えて次へ進む。
  */
 export async function deliverOperatorNotices(db: SupabaseClient, now: Date, keys?: string[], budgetMs = DELIVERY_BUDGET_MS): Promise<DeliveryResult> {
   const result: DeliveryResult = { sent: 0, failed: 0 };
@@ -115,12 +115,11 @@ export async function deliverOperatorNotices(db: SupabaseClient, now: Date, keys
   for (let i = 0; i < BATCH; i++) {
     if (left() < CLAIM_MIN_MS + MIN_SEND_MS + CLAIM_SLACK_MS) break;
     const claimMs = left() - MIN_SEND_MS - CLAIM_SLACK_MS;
-    // 2行目以降の取り出しが応答しなくても、それまでの結果は捨てない（失敗に数えて送り残しとして返す・ON-29）
+    // 何件目の取り出しが失敗・無応答でも例外にせず、失敗1件を数えて送り残しとして返す（ON-29）
     const claimed = await withDeadline(
       db.rpc('claim_operator_notices', { p_now: now.toISOString(), p_limit: 1, p_keys: keys ?? null }).abortSignal(AbortSignal.timeout(claimMs)),
-      claimMs, 'claim').catch((e: unknown) => { if (i === 0) throw e; return { data: null, error: e }; });
+      claimMs, 'claim').catch((e: unknown) => ({ data: null, error: e }));
     if (claimed.error || !Array.isArray(claimed.data)) {
-      if (i === 0) throw new Error('operator_notice_read_failed');
       result.failed += 1; break;
     }
     if (claimed.data.length === 0) { drained = true; break; }
