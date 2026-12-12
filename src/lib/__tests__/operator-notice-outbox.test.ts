@@ -71,7 +71,7 @@ describe('enqueueOperatorReports', () => {
 describe('deliverOperatorNotices', () => {
   test('DB が送信中にして返した行を送り、どちらかに届いたら送信済みにする', async () => {
     const { db, calls } = fakeDb([{ data: [{ key: 'a', payload: NOTICE }] }, {}]);
-    expect(await deliverOperatorNotices(db, NOW)).toEqual({ sent: 1, failed: 0 });
+    expect(await deliverOperatorNotices(db, NOW)).toEqual({ sent: 1, failed: 0, skipped: 0 });
     expect(calls).toContainEqual(['rpc', 'claim_operator_notices', { p_now: NOW.toISOString(), p_limit: 50, p_keys: null }]);
     expect(notifyOperator).toHaveBeenCalledWith(NOTICE);
     expect(calls).toContainEqual(['eq', 'key', 'a']);
@@ -79,7 +79,7 @@ describe('deliverOperatorNotices', () => {
 
   test('鍵を渡せばその出来事だけを取り出す', async () => {
     const { db, calls } = fakeDb([{ data: [] }]);
-    expect(await deliverOperatorNotices(db, NOW, ['payjp:e'])).toEqual({ sent: 0, failed: 0 });
+    expect(await deliverOperatorNotices(db, NOW, ['payjp:e'])).toEqual({ sent: 0, failed: 0, skipped: 0 });
     expect(calls).toContainEqual(['rpc', 'claim_operator_notices', { p_now: NOW.toISOString(), p_limit: 50, p_keys: ['payjp:e'] }]);
   });
 
@@ -101,12 +101,48 @@ describe('deliverOperatorNotices', () => {
       { key: 'e', payload: NOTICE },
     ];
     const { db } = fakeDb([{ data: rows }, { reject: true }, {}]);
-    expect(await deliverOperatorNotices(db, NOW)).toEqual({ sent: 1, failed: 4 });
+    expect(await deliverOperatorNotices(db, NOW)).toEqual({ sent: 1, failed: 4, skipped: 0 });
     expect(notifyOperator).toHaveBeenCalledTimes(3);
   });
 
   test('送信済みの書き込みがエラーなら失敗に数える', async () => {
     const { db } = fakeDb([{ data: [{ key: 'a', payload: NOTICE }] }, { error: { message: 'x' } }]);
-    expect(await deliverOperatorNotices(db, NOW)).toEqual({ sent: 0, failed: 1 });
+    expect(await deliverOperatorNotices(db, NOW)).toEqual({ sent: 0, failed: 1, skipped: 0 });
+  });
+});
+
+describe('deliverOperatorNotices（返り値を信じきらない・時間の上限）', () => {
+  test('頼んだ鍵以外・同じ鍵の2行目は送らずに失敗に数える（ON-14）', async () => {
+    const rows = [{ key: 'other', payload: NOTICE }, { key: 'payjp:e', payload: NOTICE }, { key: 'payjp:e', payload: NOTICE }];
+    const { db } = fakeDb([{ data: rows }, {}]);
+    expect(await deliverOperatorNotices(db, NOW, ['payjp:e'])).toEqual({ sent: 1, failed: 2, skipped: 0 });
+    expect(notifyOperator).toHaveBeenCalledTimes(1);
+  });
+
+  test('鍵を渡さなくても同じ鍵は1回だけ送る', async () => {
+    const { db } = fakeDb([{ data: [{ key: 'a', payload: NOTICE }, { key: 'a', payload: NOTICE }] }, {}]);
+    expect(await deliverOperatorNotices(db, NOW)).toEqual({ sent: 1, failed: 1, skipped: 0 });
+  });
+
+  test('送信が応答しなければ打ち切って失敗に数える', async () => {
+    jest.useFakeTimers();
+    (notifyOperator as jest.Mock).mockImplementationOnce(() => new Promise(() => {}));
+    const { db } = fakeDb([{ data: [{ key: 'a', payload: NOTICE }] }]);
+    const p = deliverOperatorNotices(db, NOW);
+    await jest.advanceTimersByTimeAsync(15_000);
+    expect(await p).toEqual({ sent: 0, failed: 1, skipped: 0 });
+    jest.useRealTimers();
+  });
+
+  test('巡回全体の上限を過ぎたら残りは送らずに skipped に数える（ON-12）', async () => {
+    jest.useFakeTimers();
+    const rows = Array.from({ length: 4 }, (_, i) => ({ key: `k${i}`, payload: NOTICE }));
+    (notifyOperator as jest.Mock).mockImplementation(() => new Promise(() => {}));
+    const { db } = fakeDb([{ data: rows }]);
+    const p = deliverOperatorNotices(db, NOW);
+    for (let i = 0; i < 4; i++) await jest.advanceTimersByTimeAsync(15_000);
+    expect(await p).toEqual({ sent: 0, failed: 2, skipped: 2 });
+    (notifyOperator as jest.Mock).mockImplementation(async () => ({ slack: true, email: false }));
+    jest.useRealTimers();
   });
 });

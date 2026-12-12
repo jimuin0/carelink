@@ -1,5 +1,6 @@
 import type { SupabaseClient } from '@supabase/supabase-js';
 import { z } from 'zod';
+import { withDeadline } from './deadline';
 import { notifyOperator, type OperatorNotice } from '@/lib/operator-notify';
 
 /**
@@ -15,6 +16,10 @@ import { notifyOperator, type OperatorNotice } from '@/lib/operator-notify';
 /** DB への1回の問い合わせの上限時間。応答が来なくても後ろの処理と記録を止めない（Codex 指摘 ON-03・12・18） */
 const DB_TIMEOUT_MS = 10_000;
 const BATCH = 50;
+/** 1回の送信の巡回全体の上限。過ぎたら残りの行は送らずに返す（送信中の印の期限後に次の回が送る・ON-12） */
+const DELIVERY_BUDGET_MS = 30_000;
+/** 1件の送信（Slack・メール）の上限 */
+const NOTIFY_TIMEOUT_MS = 15_000;
 
 const payloadSchema = z.object({
   title: z.string().min(1).max(200),
@@ -46,7 +51,8 @@ export async function enqueueOperatorReports(db: SupabaseClient, now: Date, dail
   return z.object({ submitted: count, listingReport: count, moderationReport: count }).strict().parse(data);
 }
 
-export type DeliveryResult = { sent: number; failed: number };
+/** skipped：巡回の上限時間を過ぎて送らなかった行（次の回が送る） */
+export type DeliveryResult = { sent: number; failed: number; skipped: number };
 
 /**
  * 送信待ちを送る。DB の claim_operator_notices が、ほかの回が掴んでいない行だけを1文で「送信中」にして返す
@@ -57,12 +63,19 @@ export type DeliveryResult = { sent: number; failed: number };
 export async function deliverOperatorNotices(db: SupabaseClient, now: Date, keys?: string[]): Promise<DeliveryResult> {
   const { data, error } = await db.rpc('claim_operator_notices', { p_now: now.toISOString(), p_limit: BATCH, p_keys: keys ?? null }).abortSignal(timeout());
   if (error || !Array.isArray(data)) throw new Error('operator_notice_read_failed');
-  const result: DeliveryResult = { sent: 0, failed: 0 };
+  const result: DeliveryResult = { sent: 0, failed: 0, skipped: 0 };
+  const deadline = Date.now() + DELIVERY_BUDGET_MS;
+  const seen = new Set<string>();
   for (const raw of data) {
+    if (Date.now() >= deadline) { result.skipped += 1; continue; }
     const row = claimedRow.safeParse(raw);
     const payload = row.success ? payloadSchema.safeParse(row.data.payload) : null;
     if (!row.success || !payload?.success) { result.failed += 1; continue; }
-    const sent = await notifyOperator(payload.data as OperatorNotice);
+    // 頼んだ鍵以外・同じ鍵の2行目は送らない（DB の返り値を信じきらない・ON-14）
+    if ((keys && !keys.includes(row.data.key)) || seen.has(row.data.key)) { result.failed += 1; continue; }
+    seen.add(row.data.key);
+    const sent = await withDeadline(notifyOperator(payload.data as OperatorNotice), NOTIFY_TIMEOUT_MS, 'notify')
+      .catch(() => ({ slack: false, email: false }));
     if (!sent.slack && !sent.email) { result.failed += 1; continue; }
     // 送れたのに送信済みにできなかったときは、印の期限後に重ねて送ることがある（取りこぼしより重複を選ぶ）
     const done = await db.from('operator_notices').update({ sent_at: new Date().toISOString() }).eq('key', row.data.key)

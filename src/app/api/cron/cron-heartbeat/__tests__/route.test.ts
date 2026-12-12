@@ -142,7 +142,7 @@ test('実行履歴なしのみでも警告・応答・監査ログへ残す', as
     route: '/api/cron/cron-heartbeat', extra: { stale_jobs: [], missing_jobs: ['booking-reminder'] },
   });
   expect(logCronRun).toHaveBeenCalledWith('cron-heartbeat', 'success', expect.any(Date), {
-    processed: 1, meta: { stale: [], missing: ['booking-reminder'], queryErrors: [], inquiryBacklog: 'skipped', operatorReports: { submitted: 0, listingReport: 0, moderationReport: 0 }, operatorNotices: { sent: 0, failed: 0 } },
+    processed: 1, meta: { stale: [], missing: ['booking-reminder'], queryErrors: [], inquiryBacklog: 'skipped', operatorReports: { submitted: 0, listingReport: 0, moderationReport: 0 }, operatorDailyReports: 'skipped', operatorNotices: { sent: 0, failed: 0 } },
   });
 });
 
@@ -216,27 +216,77 @@ describe('運営に知らせる出来事（書類の提出は毎回、確認待�
     (reportInquiryBacklog as jest.Mock).mockResolvedValue({ unreplied: 0, repliedOpen: 0 });
   });
 
-  test('毎回積み、9:07 の回だけ朝の報告を求める。積んだ数を meta に残す', async () => {
+  test('毎回提出を積み、9:07 の回だけ朝の報告を別の呼び出しで積む。結果を meta に残す', async () => {
     jest.setSystemTime(new Date('2026-11-26T00:07:00Z'));
-    enqueueOperatorReports.mockResolvedValueOnce({ submitted: 1, listingReport: 1, moderationReport: 0 });
+    enqueueOperatorReports.mockClear();
+    enqueueOperatorReports.mockResolvedValueOnce({ submitted: 1, listingReport: 0, moderationReport: 0 })
+      .mockResolvedValueOnce({ submitted: 0, listingReport: 1, moderationReport: 1 });
     await GET(makeRequest());
-    expect(enqueueOperatorReports).toHaveBeenCalledWith({ db: true }, expect.any(Date), true);
+    expect(enqueueOperatorReports.mock.calls.map((c) => c[2])).toEqual([false, true]);
     expect(logCronRun).toHaveBeenLastCalledWith('cron-heartbeat', 'success', expect.any(Date),
-      expect.objectContaining({ meta: expect.objectContaining({ operatorReports: { submitted: 1, listingReport: 1, moderationReport: 0 } }) }));
+      expect.objectContaining({ meta: expect.objectContaining({
+        operatorReports: { submitted: 1, listingReport: 0, moderationReport: 0 },
+        operatorDailyReports: { submitted: 0, listingReport: 1, moderationReport: 1 } }) }));
     jest.setSystemTime(new Date('2026-11-26T03:37:00Z'));
+    enqueueOperatorReports.mockClear();
     await GET(makeRequest());
-    expect(enqueueOperatorReports).toHaveBeenLastCalledWith({ db: true }, expect.any(Date), false);
+    expect(enqueueOperatorReports.mock.calls.map((c) => c[2])).toEqual([false]);
   });
 
-  test('積めなくても送信待ちは送り、run を error で記録する', async () => {
-    jest.setSystemTime(new Date('2026-11-26T03:37:00Z'));
-    enqueueOperatorReports.mockRejectedValueOnce(new Error('db down'));
+  test.each([
+    ['提出', [() => Promise.reject(new Error('db down')), () => Promise.resolve({ submitted: 0, listingReport: 0, moderationReport: 0 })], 'failed', { submitted: 0, listingReport: 0, moderationReport: 0 }],
+    ['朝の報告', [() => Promise.resolve({ submitted: 1, listingReport: 0, moderationReport: 0 }), () => Promise.reject(new Error('db down'))], { submitted: 1, listingReport: 0, moderationReport: 0 }, 'failed'],
+  ])('%s を積めなくても他方と送信は行い、run を error で記録する', async (_l, impls, normal, daily) => {
+    jest.setSystemTime(new Date('2026-11-26T00:07:00Z'));
+    enqueueOperatorReports.mockReset();
+    for (const impl of impls as Array<() => Promise<unknown>>) enqueueOperatorReports.mockImplementationOnce(impl);
     deliverOperatorNotices.mockClear();
     const res = await GET(makeRequest());
     expect(res.status).toBe(200);
+    expect(enqueueOperatorReports).toHaveBeenCalledTimes(2);
     expect(deliverOperatorNotices).toHaveBeenCalled();
     expect(logCronRun).toHaveBeenCalledWith('cron-heartbeat', 'error', expect.any(Date),
-      expect.objectContaining({ error_msg: '運営に知らせる出来事（書類の提出・確認待ち・審査待ち）を確認できませんでした', meta: expect.objectContaining({ operatorReports: 'failed' }) }));
+      expect.objectContaining({ error_msg: '運営に知らせる出来事（書類の提出・確認待ち・審査待ち）を確認できませんでした',
+        meta: expect.objectContaining({ operatorReports: normal, operatorDailyReports: daily }) }));
+    enqueueOperatorReports.mockReset();
+    enqueueOperatorReports.mockResolvedValue({ submitted: 0, listingReport: 0, moderationReport: 0 });
+  });
+});
+
+describe('応答が来ない処理を打ち切る（ON-18）', () => {
+  const { deliverOperatorNotices } = jest.requireMock('@/lib/operator-notice-outbox') as { deliverOperatorNotices: jest.Mock };
+  beforeEach(() => {
+    (reportInquiryBacklog as jest.Mock).mockResolvedValue({ unreplied: 0, repliedOpen: 0 });
+    jest.setSystemTime(new Date('2026-11-26T00:07:00Z'));
+  });
+  const never = () => new Promise(() => {});
+  const run = async () => { const p = GET(makeRequest()); for (let i = 0; i < 10; i++) { await jest.advanceTimersByTimeAsync(15_000); } return p; };
+
+  test('死活判定が応答しなければ判定失敗として扱い、通知と記録は続ける', async () => {
+    (getStaleCronJobs as jest.Mock).mockImplementationOnce(never);
+    deliverOperatorNotices.mockClear();
+    const res = await run();
+    expect(res.status).toBe(503);
+    expect(deliverOperatorNotices).toHaveBeenCalled();
+    expect(logCronRun).toHaveBeenLastCalledWith('cron-heartbeat', 'error', expect.any(Date),
+      expect.objectContaining({ meta: expect.objectContaining({ queryErrors: ['cron 実行履歴: 応答がありませんでした'] }) }));
+  });
+
+  test('朝の問い合わせ確認が応答しなければ failed にして続ける', async () => {
+    (getStaleCronJobs as jest.Mock).mockResolvedValue({ stale: [], missing: [], queryErrors: [] });
+    (reportInquiryBacklog as jest.Mock).mockImplementationOnce(never);
+    deliverOperatorNotices.mockClear();
+    await run();
+    expect(deliverOperatorNotices).toHaveBeenCalled();
+    expect(logCronRun).toHaveBeenLastCalledWith('cron-heartbeat', 'error', expect.any(Date),
+      expect.objectContaining({ meta: expect.objectContaining({ inquiryBacklog: 'failed' }) }));
+  });
+
+  test('実行記録が応答しなくても応答を返す', async () => {
+    (getStaleCronJobs as jest.Mock).mockResolvedValue({ stale: [], missing: [], queryErrors: [] });
+    (logCronRun as jest.Mock).mockImplementationOnce(never);
+    const res = await run();
+    expect(res.status).toBe(200);
   });
 });
 
@@ -257,7 +307,7 @@ describe('運営への通知の送信待ち（毎回送り直す）', () => {
   });
 
   test.each([
-    ['届かなかった通知がある（ON-12）', () => deliverOperatorNotices.mockResolvedValueOnce({ sent: 0, failed: 1 })],
+    ['届かなかった通知がある（ON-12）', () => deliverOperatorNotices.mockResolvedValueOnce({ sent: 0, failed: 1, skipped: 0 })],
     ['送信待ちを読めない', () => deliverOperatorNotices.mockRejectedValueOnce(new Error('db down'))],
   ])('%s ときは run を error で記録する', async (_l, arrange) => {
     arrange();
