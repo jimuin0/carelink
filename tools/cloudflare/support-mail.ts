@@ -31,7 +31,10 @@ const SLACK_ATTEMPTS = 3;
 
 // RFC 2047：encoded-word は空白で区切られた1語として現れる。語ごとに判定し、
 // 復号した結果をもう一度調べることはしない（復号後の文字に「=?」があっても正しい件名）。
-const ENCODED_WORD = /^=\?([^?*\s]+)(?:\*[^?\s]*)?\?([BbQq])\?([^?\s]+)\?=$/;
+// 文字コード名（RFC 2978 の token）と、任意の言語指定（RFC 2231：*ja、*ja-JP）だけを認める
+const ENCODED_WORD = /^=\?([A-Za-z0-9!#$%&'+\-^_`{}~]+)(?:\*[A-Za-z]{1,8}(?:-[A-Za-z0-9]{1,8})*)?\?([BbQq])\?([^?\s]+)\?=$/;
+/** 復号できる文字コード。US-ASCII は 0x80 以上のバイトを含めば読めない語とする */
+const CHARSETS = new Set(['utf-8', 'us-ascii', 'iso-8859-1', 'iso-2022-jp', 'shift_jis', 'euc-jp', 'windows-31j']);
 const BASE64 = /^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/;
 const Q_TEXT = /^(?:[\x21-\x3C\x3E\x40-\x7E]|=[0-9A-Fa-f]{2})+$/; // 印字可能な ASCII（= ? 空白を除く）か =XX
 
@@ -43,8 +46,12 @@ function decodeWord(word: string): string | null {
   try {
     const b = enc.toUpperCase() === 'B';
     if (b ? !BASE64.test(text) : !Q_TEXT.test(text)) return null;
+    const cs = charset.toLowerCase();
+    if (!CHARSETS.has(cs)) return null;
     const binary = b ? atob(text) : text.replace(/_/g, ' ').replace(/=([0-9A-Fa-f]{2})/g, (_m, h: string) => String.fromCharCode(parseInt(h, 16)));
-    return new TextDecoder(charset.toLowerCase(), { fatal: true }).decode(Uint8Array.from(binary, (c) => c.charCodeAt(0)));
+    const bytes = Uint8Array.from(binary, (c) => c.charCodeAt(0));
+    if (cs === 'us-ascii' && bytes.some((x) => x > 0x7f)) return null;
+    return new TextDecoder(cs === 'windows-31j' ? 'shift_jis' : cs, { fatal: true }).decode(bytes);
   } catch {
     return null;
   }
@@ -56,13 +63,13 @@ function decodeWord(word: string): string | null {
  * 隣り合う encoded-word の間の空白だけを詰め、ふつうの語の間の空白は残す。
  */
 export function decodeMimeHeader(value: string): string | null {
-  const parts = value.split(/(\s+)/);
+  const parts = value.split(/([ \t\r\n]+)/);
   let out = '';
   let pendingSpace = '';
   let lastWasEncoded = false;
   for (const part of parts) {
     if (part === '') continue;
-    if (/^\s+$/.test(part)) { pendingSpace = part; continue; }
+    if (/^[ \t\r\n]+$/.test(part)) { pendingSpace = part; continue; }
     if (part.startsWith('=?')) {
       const decoded = decodeWord(part);
       if (decoded === null) return null;
@@ -117,7 +124,9 @@ async function postOnce(env: SupportMailEnv, text: string, fetchImpl: Fetch): Pr
   if (res.status === 429) {
     // Retry-After は 0 以上の整数の秒数だけを認める（16進・指数・小数・符号は既定の待ち時間）
     const raw = res.headers.get('retry-after')?.trim() ?? '';
-    return { kind: 'retry', afterMs: /^\d+$/.test(raw) ? (raw.length > 5 ? RETRY_AFTER_MAX_MS : Math.min(Number(raw) * 1000, RETRY_AFTER_MAX_MS)) : undefined };
+    if (!/^\d+$/.test(raw)) return { kind: 'retry' };
+    const digits = raw.replace(/^0+(?=\d)/, ''); // 先頭のゼロを除いた桁数で上限を決める（巨大な値でも数値化しない）
+    return { kind: 'retry', afterMs: digits.length > 5 ? RETRY_AFTER_MAX_MS : Math.min(Number(digits) * 1000, RETRY_AFTER_MAX_MS) };
   }
   if (res.status >= 500) return { kind: 'retry' };
   if (res.type === 'opaqueredirect' || (res.status >= 300 && res.status < 400)) return { kind: 'fail' };
