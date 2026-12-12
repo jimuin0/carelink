@@ -7,9 +7,11 @@ const source = readFileSync(new URL('./worker-entry.ts', import.meta.url), 'utf8
 const exports = {};
 let queueCall;
 let forwardedRequest;
+let emailCall;
 runInNewContext(transpileModule(source, { compilerOptions: { module: ModuleKind.CommonJS, target: ScriptTarget.ES2022 } }).outputText,
   { exports, Request, Response, Headers, URL, require: name => {
     if (name === 'vinext/server/fetch-handler') return { __esModule: true, default: { fetch: (...args) => {forwardedRequest=args;return Promise.resolve(new Response('{}'));} } };
+    if (name === './support-mail') return { handleSupportMail: async (...args) => { emailCall = args; } };
     if (name === './line-support-consumer') return {consumeLineSupport:async(...args)=>{queueCall=args;await args[3](new Request('https://carelink-jp.com/api/line/support-work'),args[1],args[2]);}};
     throw new Error('unexpected module');
   } });
@@ -58,4 +60,9 @@ test('production and non-local requests retain HTTPS enforcement',async()=>{
     forwardedRequest=undefined;const response=await exports.default.fetch(new Request(url),env,{});
     assert.equal(response.status,308);assert.equal(forwardedRequest,undefined);
   }
+});
+test('incoming mail is handed to the support mail handler with the same bindings', async () => {
+  const message = {}, env = {}, ctx = { waitUntil() {} };
+  await exports.default.email(message, env, ctx);
+  assert.deepEqual(emailCall, [message, env, ctx]);
 });
