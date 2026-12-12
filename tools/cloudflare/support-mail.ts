@@ -29,29 +29,51 @@ type Fetch = (input: string, init: RequestInit) => Promise<Response>;
 const SUBJECT_MAX = 120;
 const SLACK_ATTEMPTS = 3;
 
-const ENCODED_WORD = /=\?([^?*\s]+)(?:\*[^?\s]*)?\?([BbQq])\?([^?\s]*)\?=/g;
+// RFC 2047：encoded-word は空白で区切られた1語として現れる。語ごとに判定し、
+// 復号した結果をもう一度調べることはしない（復号後の文字に「=?」があっても正しい件名）。
+const ENCODED_WORD = /^=\?([^?*\s]+)(?:\*[^?\s]*)?\?([BbQq])\?([^?\s]*)\?=$/;
 const BASE64 = /^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/;
 const Q_TEXT = /^(?:[^=]|=[0-9A-Fa-f]{2})*$/;
 
+function decodeWord(word: string): string | null {
+  const m = ENCODED_WORD.exec(word);
+  if (!m) return null;
+  const [, charset, enc, text] = m;
+  try {
+    const b = enc.toUpperCase() === 'B';
+    if (b ? !BASE64.test(text) : !Q_TEXT.test(text)) return null;
+    const binary = b ? atob(text) : text.replace(/_/g, ' ').replace(/=([0-9A-Fa-f]{2})/g, (_m, h: string) => String.fromCharCode(parseInt(h, 16)));
+    return new TextDecoder(charset.toLowerCase(), { fatal: true }).decode(Uint8Array.from(binary, (c) => c.charCodeAt(0)));
+  } catch {
+    return null;
+  }
+}
+
 /**
- * RFC 2047 の encoded-word（=?charset[*lang]?B/Q?...?=）を戻す。
- * 読めない文字コード・壊れた符号・戻しきれない encoded-word が残るときは null（生の表記を見せない）
+ * RFC 2047 の件名を戻す。「=?」で始まる語が encoded-word として読めないとき
+ * （読めない文字コード・壊れた符号・途中で切れた語）は null（生の表記を見せない）。
+ * 隣り合う encoded-word の間の空白だけを詰め、ふつうの語の間の空白は残す。
  */
 export function decodeMimeHeader(value: string): string | null {
-  const joined = value.replace(/\?=\s+=\?/g, '?==?');
-  let failed = false;
-  const decoded = joined.replace(ENCODED_WORD, (_all, charset: string, enc: string, text: string) => {
-    try {
-      const b = enc.toUpperCase() === 'B';
-      if (b ? !BASE64.test(text) : !Q_TEXT.test(text)) throw new Error('malformed');
-      const binary = b ? atob(text) : text.replace(/_/g, ' ').replace(/=([0-9A-Fa-f]{2})/g, (_m, h: string) => String.fromCharCode(parseInt(h, 16)));
-      return new TextDecoder(charset.toLowerCase(), { fatal: true }).decode(Uint8Array.from(binary, (c) => c.charCodeAt(0)));
-    } catch {
-      failed = true;
-      return '';
+  const parts = value.split(/(\s+)/);
+  let out = '';
+  let pendingSpace = '';
+  let lastWasEncoded = false;
+  for (const part of parts) {
+    if (part === '') continue;
+    if (/^\s+$/.test(part)) { pendingSpace = part; continue; }
+    if (part.startsWith('=?')) {
+      const decoded = decodeWord(part);
+      if (decoded === null) return null;
+      out += (lastWasEncoded ? '' : pendingSpace) + decoded;
+      lastWasEncoded = true;
+    } else {
+      out += pendingSpace + part;
+      lastWasEncoded = false;
     }
-  });
-  return failed || /=\?[^?\s]*\?/.test(decoded) ? null : decoded;
+    pendingSpace = '';
+  }
+  return out;
 }
 
 /** Slack の制御文字（< > &）を無害化し、改行を空白にする */
@@ -86,15 +108,17 @@ async function postOnce(env: SupportMailEnv, text: string, fetchImpl: Fetch): Pr
       headers: { Authorization: `Bearer ${env.SLACK_BOT_TOKEN}`, 'Content-Type': 'application/json; charset=utf-8' },
       body: JSON.stringify({ channel: env.SLACK_DEFAULT_CHANNEL, text, unfurl_links: false, unfurl_media: false }),
       signal: AbortSignal.timeout(10_000),
+      redirect: 'manual', // 転送先へ本文を送らない（Slack 以外のホストの応答を受付と取り違えない）
     });
   } catch {
     return { kind: 'retry' }; // 送れたか分からないのは通信が切れたときだけ
   }
   if (res.status === 429) {
     const seconds = Number(res.headers.get('retry-after'));
-    return { kind: 'retry', afterMs: Number.isFinite(seconds) && seconds > 0 ? Math.min(seconds * 1000, RETRY_AFTER_MAX_MS) : undefined };
+    return { kind: 'retry', afterMs: res.headers.get('retry-after') !== null && res.headers.get('retry-after')!.trim() !== '' && Number.isFinite(seconds) && seconds >= 0 ? Math.min(seconds * 1000, RETRY_AFTER_MAX_MS) : undefined };
   }
   if (res.status >= 500) return { kind: 'retry' };
+  if (res.type === 'opaqueredirect' || (res.status >= 300 && res.status < 400)) return { kind: 'fail' };
   if (res.status !== 200) return { kind: 'fail' };
   // 受け付けた後の応答が壊れていても送り直さない（重ねて投稿しない）
   const json: unknown = await res.json().catch(() => null);

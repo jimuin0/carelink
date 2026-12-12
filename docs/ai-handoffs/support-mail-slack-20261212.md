@@ -94,3 +94,40 @@ Codex の最終出力（全文）:
 | SUPMAIL-05 | 受信時刻は転送の前に決める。 |
 | SUPMAIL-06 | 手動配信（`deploy-production.mjs`）もビルドの前に `check-worker-secrets.mjs` を実行する。 |
 | SUPMAIL-07 | 転送の例外は決まった文（`support_mail_forward_failed`）に置き換えて外へ出す。 |
+
+## Claude経由のCodex判定（2026-12-12T11:30:25+09:00・acdbb71dcd0d）
+
+- 判定（codex-review の台帳）: 不合格
+- 検査の種類・モデル・深さ: 全体・gpt-6.2-sol・high
+- 対象SHA: `acdbb71dcd0ddbd782c823428189a6b4bd9d2374`
+
+Codex の最終出力（全文）:
+
+````text
+{
+  "verdict": "fail",
+  "target_sha": "acdbb71dcd0ddbd782c823428189a6b4bd9d2374",
+  "summary": "Slack のリダイレクト先が返した応答を受付成功と判定し、HTTP 307・308 では差出人と件名を別ホストへ転送する挙動を再現したため、不合格です。MIME 件名と Retry-After にも残件があります。過去の指摘7件を再検査し、SUPMAIL-01・04・05・06・07の解消を確認しました。SUPMAIL-02・03は過去の再現例が解消しましたが、同じ基準に反する入力が残っています。",
+  "scope": "比較元 origin/main（66700930f77d5b58026f936df3513c104d2d0015）からの全差分7ファイル、受け渡し記録、配信設定、生成 Worker を確認しました。合成メールで転送順序、転送失敗時の例外と Slack 送信抑止、本文・添付の除外、件名の無害化、受信時刻を検査し、既存 fetch・queue の回帰試験も確認しました。型検査、lint、lint:debt、Worker のローカルビルド、配信前検査の模擬 CLI 試験5件が通過しました。Cloudflare 試験は54件中52件、Jest は19,844件中19,839件が通過し、残りはローカルソケットの権限制約で失敗しました。Jest の分岐カバレッジは100%でした。ソケットを使わない workerd の独立試験は11項目中6項目が通過し、失敗5項目を以下の3件にまとめています。本番操作、実メール、外部通信、実DB、DB起動を伴う試験は未実施です。",
+  "findings": [
+    {
+      "id": "SUPMAIL-08",
+      "kind": "送信先制御",
+      "severity": "medium",
+      "detail": "tools/cloudflare/support-mail.ts:84–103。fetch がリダイレクトを自動追従します。workerd で Slack の模擬応答を HTTP 301・302・303・307・308 にすると、全ケースで別ホストへアクセスし、そこで返った HTTP 200 と ok・ts を Slack の受付成功として扱いました。307・308 では、その別ホストに差出人・件名・受信時刻を含む POST 本文も届きました。リダイレクト応答の時点で失敗として終了する必要があります。"
+    },
+    {
+      "id": "SUPMAIL-02",
+      "kind": "再試行",
+      "severity": "low",
+      "detail": "tools/cloudflare/support-mail.ts:93–95、119。HTTP 429 の Retry-After が8秒の場合と30秒の上限は確認できました。有効な Retry-After: 0 を返すと、0秒が未指定と同じ扱いになり、再試行前に2秒待ちました。"
+    },
+    {
+      "id": "SUPMAIL-03",
+      "kind": "件名処理",
+      "severity": "low",
+      "detail": "tools/cloudflare/support-mail.ts:40–54。言語指定付きの MIME 件名と過去の不正入力例は解消しました。workerd では、正しい Q 符号化件名 `=?UTF-8?Q?Example:_=3D=3FUTF-8=3F?=` が復号後の文字列を再判定して「件名を読めませんでした」になりました。通常の文字列に続く `Query?= =?UTF-8?Q?Updated?=` は空白が消えて `Query?=Updated` になり、文字コード名で途切れた `Re: =?UTF-8` は生のまま件名に出ました。"
+    }
+  ]
+}
+````

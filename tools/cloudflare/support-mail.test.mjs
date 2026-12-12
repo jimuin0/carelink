@@ -21,7 +21,10 @@ test('件名の MIME 表記（UTF-8 の B・Q）を戻す', () => {
   assert.equal(m.decodeMimeHeader('plain'), 'plain');
   assert.equal(m.decodeMimeHeader('=?x-unknown?B?AAAA?='), null);
   assert.equal(m.decodeMimeHeader('=?UTF-8*ja?B?5pel5pys6Kqe?='), '日本語');
-  for (const bad of ['=?UTF-8?Q?=ZZ?=', '=?UTF-8?X?abc?=', '=?UTF-8?B?44GK', '=?UTF-8?B?!!!!?=']) assert.equal(m.decodeMimeHeader(bad), null, bad);
+  for (const bad of ['=?UTF-8?Q?=ZZ?=', '=?UTF-8?X?abc?=', '=?UTF-8?B?44GK', '=?UTF-8?B?!!!!?=', 'Re: =?UTF-8']) assert.equal(m.decodeMimeHeader(bad), null, bad);
+  assert.equal(m.decodeMimeHeader('=?UTF-8?Q?Example:_=3D=3FUTF-8=3F?='), 'Example: =?UTF-8?');
+  assert.equal(m.decodeMimeHeader('Query?= =?UTF-8?Q?Updated?='), 'Query?= Updated');
+  assert.equal(m.decodeMimeHeader('a  b'), 'a  b');
 });
 
 test('転送してから Slack に差出人・件名・受信時刻を知らせる（本文は載せない）', async () => {
@@ -71,6 +74,20 @@ test('429 は Retry-After だけ待ってやり直す（上限30秒）', async (
   const limited = async () => { calls += 1; return calls === 1 ? new Response('', { status: 429, headers: { 'retry-after': '8' } }) : calls === 2 ? new Response('', { status: 429, headers: { 'retry-after': '999' } }) : slackOk(); };
   assert.equal(await m.notifySupportMail(mail('x'), env, { fetchImpl: limited, now: NOW, wait: async (ms) => { waits.push(ms); } }), true);
   assert.deepEqual(waits, [8000, 30000]);
+  calls = 0; waits.length = 0;
+  const zero = async () => { calls += 1; return calls === 1 ? new Response('', { status: 429, headers: { 'retry-after': '0' } }) : slackOk(); };
+  assert.equal(await m.notifySupportMail(mail('x'), env, { fetchImpl: zero, now: NOW, wait: async (ms) => { waits.push(ms); } }), true);
+  assert.deepEqual(waits, [0]);
+});
+
+test('リダイレクトは追わずに失敗にする', async () => {
+  for (const status of [301, 302, 303, 307, 308]) {
+    let calls = 0, init;
+    const fetchImpl = async (_u, i) => { calls += 1; init = i; return new Response(null, { status, headers: { location: 'https://example.invalid/' } }); };
+    assert.equal(await m.notifySupportMail(mail('x'), env, { fetchImpl, now: NOW, wait: noWait }), false);
+    assert.equal(calls, 1);
+    assert.equal(init.redirect, 'manual');
+  }
 });
 
 test('受付を確かめられない応答は失敗にし、やり直さない', async () => {
