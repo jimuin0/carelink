@@ -92,7 +92,8 @@ describe('enqueueOperatorReports', () => {
   });
 });
 
-const row = (key: string, slack_sent = false, email_due = true) => ({ key, payload: NOTICE, slack_sent, email_due });
+const FUTURE = '2099-01-01T00:00:00.000Z';
+const row = (key: string, slack_sent = false, email_due = true, email_sent = false) => ({ key, payload: NOTICE, slack_sent, email_sent, email_until: email_due ? FUTURE : (email_sent ? null : '2000-01-01T00:00:00.000Z') });
 
 
 describe('deliverOperatorNotices', () => {
@@ -131,7 +132,7 @@ describe('deliverOperatorNotices', () => {
       .mockResolvedValueOnce({ slack: false, email: true })
       .mockResolvedValueOnce({ slack: true, email: false });
     const { db } = fakeDb([
-      { data: [{ key: 'bad', payload: { title: '' }, slack_sent: false, email_due: true }] },
+      { data: [{ key: 'bad', payload: { title: '' }, slack_sent: false, email_sent: false, email_until: FUTURE }] },
       { data: [{ nokey: 1 }] },
       { data: [row('x'), row('y')] },
       { data: [row('a')] }, { error: { message: 'x' } },
@@ -164,13 +165,18 @@ describe('deliverOperatorNotices（返り値を信じきらない・時間の上
 
   test('送信は印を付ける時間を残した上限で経路ごとに打ち切る（ON-18・ON-01）', async () => {
     const { db } = fakeDb([{ data: [row('a')] }, {}, { data: [] }]);
-    await deliverOperatorNotices(db, NOW, undefined, 10_000);
+    await deliverOperatorNotices(db, NOW, undefined, 20_000);
     const t = (notifyOperator as jest.Mock).mock.calls[0][1].timeoutMs;
     expect(t).toBeGreaterThan(0);
-    expect(t).toBeLessThanOrEqual(6_000);
+    expect(t).toBeLessThanOrEqual(16_000);
+    // Slack を最後まで待つ時間（10.5秒＋印の4秒）が無ければ送らない（ON-25）
+    expect(await deliverOperatorNotices(fakeDb([{ data: [row('c')] }]).db, NOW, undefined, 12_000)).toEqual({ sent: 0, failed: 0 });
+    // Slack が届き済みならメールだけを短い時間で送る
+    await deliverOperatorNotices(fakeDb([{ data: [row('d', true)] }, {}, { data: [] }]).db, NOW, undefined, 6_000);
+    expect(notifyOperator).toHaveBeenLastCalledWith(NOTICE, expect.objectContaining({ slack: false, email: true }));
     // 印を付ける時間が残っていなければ送らずに終える（ON-18）
     expect(await deliverOperatorNotices(fakeDb([{ data: [row('b')] }, {}, { data: [] }]).db, NOW, undefined, 1_000)).toEqual({ sent: 0, failed: 0 });
-    expect(notifyOperator).toHaveBeenCalledTimes(1);
+    expect(notifyOperator).toHaveBeenCalledTimes(2);
   });
 
   test('届いた経路は送り直さず、届いた経路の印だけを付ける。両方そろえば送信済み（ON-01）', async () => {
@@ -191,6 +197,21 @@ describe('deliverOperatorNotices（返り値を信じきらない・時間の上
     expect(Object.keys(update).sort()).toEqual(['sent_at', 'slack_sent_at']);
   });
 
+  test('前にメールだけ届いていれば、Slack が今回も届かなくても失敗にしない（ON-24）', async () => {
+    (notifyOperator as jest.Mock).mockResolvedValueOnce({ slack: false, email: false });
+    const { db } = fakeDb([{ data: [row('a', false, false, true)] }, { data: [] }]);
+    expect(await deliverOperatorNotices(db, NOW)).toEqual({ sent: 1, failed: 0 });
+    expect(notifyOperator).toHaveBeenCalledWith(NOTICE, expect.objectContaining({ slack: true, email: false }));
+  });
+
+  test('メールの期限が送信を待ち終える前に来るなら、メールは送らない（ON-01）', async () => {
+    (notifyOperator as jest.Mock).mockResolvedValueOnce({ slack: true, email: false });
+    const soon = new Date(Date.now() + 100).toISOString();
+    const { db } = fakeDb([{ data: [{ key: 'a', payload: NOTICE, slack_sent: false, email_sent: false, email_until: soon }] }, {}, { data: [] }]);
+    await deliverOperatorNotices(db, NOW);
+    expect(notifyOperator).toHaveBeenCalledWith(NOTICE, expect.objectContaining({ email: false }));
+  });
+
   test('前に片方へ届いていれば、今回どちらも届かなくても失敗にせず、印も付けない', async () => {
     (notifyOperator as jest.Mock).mockResolvedValueOnce({ slack: false, email: false });
     const { db, calls } = fakeDb([{ data: [row('a', true, true)] }, { data: [] }]);
@@ -206,12 +227,12 @@ describe('deliverOperatorNotices（返り値を信じきらない・時間の上
 
   test('印の書き込みが応答しなければ打ち切って失敗に数える', async () => {
     jest.useFakeTimers();
-    const { db } = fakeDb([{ data: [row('a')] }]);
+    const { db } = fakeDb([{ data: [row("a")] }, { data: [] }]);
     const builderNever = db as unknown as { from: (t: string) => unknown };
     const origFrom = builderNever.from;
     builderNever.from = () => { const b: Record<string, unknown> = {}; b.update = () => b; b.eq = () => b; b.abortSignal = () => b; b.then = () => undefined; return b; };
-    const p = deliverOperatorNotices(db, NOW, undefined, 5_000);
-    await jest.advanceTimersByTimeAsync(10_000);
+    const p = deliverOperatorNotices(db, NOW, undefined, 20_000);
+    await jest.advanceTimersByTimeAsync(30_000);
     expect(await p).toEqual({ sent: 0, failed: 1 });
     builderNever.from = origFrom;
     jest.useRealTimers();

@@ -35,7 +35,8 @@ export type NotifyOptions = {
   /** false の経路は送らない（既に届いた経路を送り直さない・Codex 指摘 ON-01） */
   slack?: boolean;
   email?: boolean;
-  /** 経路ごとの上限時間。片方が遅くても、もう片方の結果は失わない（ON-01） */
+  /** メールの上限時間（打ち切った後に受け付けられても鍵で1通にまとまる）。Slack は打ち切らない
+   * （打ち切った後に受け付けられると、届いたのに未着として再投稿するため・ON-25。Slack 側に10秒の上限がある） */
   timeoutMs?: number;
 };
 
@@ -52,7 +53,7 @@ export async function notifyOperator(notice: OperatorNotice, options: NotifyOpti
   const [slack, email] = await Promise.all([
     // text（通知の要約）も書式として解釈されるので、決まった文言だけにする
     // Slack が受け付けた印（ok が真偽値の true で、投稿の ts がある）が無ければ届いていない扱い（Codex 指摘 ON-15）
-    options.slack === false ? Promise.resolve(false) : limit(postToSlack({ text: '運営の対応が必要な出来事があります', blocks }), 'slack')
+    options.slack === false ? Promise.resolve(false) : postToSlack({ text: '運営の対応が必要な出来事があります', blocks })
       .then((result) => result.ok === true && typeof result.ts === 'string' && SLACK_TS.test(result.ts), () => false),
     options.email === false ? Promise.resolve(false) : limit(sendOperatorNotification({
       subject: `【CareLink 運営】${notice.title}`,

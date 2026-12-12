@@ -8100,7 +8100,7 @@ export type Database = {
       }
       claim_operator_notices: {
         Args: { p_keys?: string[]; p_limit: number; p_now: string }
-        Returns: { email_due: boolean; key: string; payload: Json; slack_sent: boolean }[]
+        Returns: { email_sent: boolean; email_until: string | null; key: string; payload: Json; slack_sent: boolean }[]
       }
       enqueue_operator_reports: {
         Args: { p_kind: string; p_now: string }

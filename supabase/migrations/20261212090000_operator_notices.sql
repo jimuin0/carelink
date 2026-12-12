@@ -36,7 +36,7 @@ GRANT SELECT, INSERT, UPDATE ON TABLE public.operator_notices TO service_role;
 -- 24時間で切れるので、それより後は送り直さない・Codex 指摘 ON-01）。
 -- 送信中の印は5分で切れる。印を付けた応答が届かなかった行も、次の回（30分後）には必ず取り出せる（ON-12）。
 CREATE FUNCTION public.claim_operator_notices(p_now timestamptz, p_limit integer, p_keys text[] DEFAULT NULL)
-RETURNS TABLE (key text, payload jsonb, slack_sent boolean, email_due boolean)
+RETURNS TABLE (key text, payload jsonb, slack_sent boolean, email_sent boolean, email_until timestamptz)
 LANGUAGE sql
 SECURITY INVOKER
 SET search_path = ''
@@ -53,9 +53,10 @@ AS $$
       ORDER BY c.claimed_at ASC NULLS FIRST, c.created_at ASC
       LIMIT least(greatest(p_limit, 1), 100)
       FOR UPDATE SKIP LOCKED)
-  -- email_due：メールを送ってよいか（未着で、重複を防ぐ鍵が効く作成から23時間以内）。過ぎたらメールは送らない（ON-01）
-  RETURNING n.key, n.payload, n.slack_sent_at IS NOT NULL,
-            (n.email_sent_at IS NULL AND n.created_at >= p_now - interval '23 hours');
+  -- email_until：メールを送ってよい期限（作成から23時間＝重複を防ぐ鍵が効く間）。届いていれば NULL。
+  -- アプリは送る直前の時刻でこの期限を確かめる（巡回の開始時刻で決めない・ON-01）
+  RETURNING n.key, n.payload, n.slack_sent_at IS NOT NULL, n.email_sent_at IS NOT NULL,
+            CASE WHEN n.email_sent_at IS NULL THEN n.created_at + interval '23 hours' END;
 $$;
 REVOKE ALL ON FUNCTION public.claim_operator_notices(timestamptz, integer, text[]) FROM PUBLIC, anon, authenticated;
 GRANT EXECUTE ON FUNCTION public.claim_operator_notices(timestamptz, integer, text[]) TO service_role;

@@ -41,7 +41,9 @@ jest.mock('@/lib/inquiry-backlog', () => ({
 }));
 
 import { checkCronAuth } from '@/lib/cron-auth';
-import { logCronRun } from '@/lib/cron-logger';
+import { cronError, logCronRun } from '@/lib/cron-logger';
+import { createServiceRoleClient } from '@/lib/supabase-server';
+import { deliverOperatorNotices } from '@/lib/operator-notice-outbox';
 import { alertWarning } from '@/lib/alert';
 import { getStaleCronJobs } from '@/lib/cron-heartbeat';
 import { reportInquiryBacklog, claimInquiryBacklogReport } from '@/lib/inquiry-backlog';
@@ -124,11 +126,30 @@ test('停止疑いあり（queryErrors 無し）→ extra に query_errors を�
   expect(opts.extra).not.toHaveProperty('query_errors');
 });
 
-test('判定処理が例外 → 500・error ログ', async () => {
+test('死活判定が例外でも送信待ちは送り、判定失敗として 503・error で記録する（ON-18）', async () => {
   (getStaleCronJobs as jest.Mock).mockRejectedValue(new Error('db down'));
   const res = await GET(makeRequest());
+  expect(res.status).toBe(503);
+  expect(await res.json()).toEqual({ stale: [], missing: [], queryErrors: ['cron 実行履歴: 読めませんでした'] });
+  expect(deliverOperatorNotices).toHaveBeenCalled();
+  expect(logCronRun).toHaveBeenCalledWith('cron-heartbeat', 'error', expect.any(Date), expect.objectContaining({ error_msg: 'cron 実行履歴を取得できず死活を判定できませんでした' }));
+});
+
+test('想定外の例外は cronError で記録と 500 をまとめ、重ねて通知しない（ON-26）', async () => {
+  (getStaleCronJobs as jest.Mock).mockResolvedValue({ stale: [], missing: [], queryErrors: [] });
+  (createServiceRoleClient as jest.Mock).mockImplementationOnce(() => { throw new Error('boom'); });
+  const res = await GET(makeRequest());
   expect(res.status).toBe(500);
-  expect(logCronRun).toHaveBeenCalledWith('cron-heartbeat', 'error', expect.any(Date), expect.objectContaining({ error_msg: 'db down' }));
+  expect(cronError).toHaveBeenCalledWith('cron-heartbeat', expect.any(Date), expect.any(Error));
+});
+
+test('cronError が取り置きの時間内に終わらなければ serverError で 500', async () => {
+  (getStaleCronJobs as jest.Mock).mockResolvedValue({ stale: [], missing: [], queryErrors: [] });
+  (createServiceRoleClient as jest.Mock).mockImplementationOnce(() => { throw new Error('boom'); });
+  (cronError as jest.Mock).mockImplementationOnce(() => new Promise(() => {}));
+  const p = GET(makeRequest());
+  await jest.advanceTimersByTimeAsync(60_000);
+  expect((await p).status).toBe(500);
 });
 
 test('実行履歴なしのみでも警告・応答・監査ログへ残す', async () => {
@@ -159,11 +180,10 @@ test('停止・実行履歴なし・判定失敗を1本の警告へ集約する'
   expect(logCronRun).toHaveBeenCalledWith('cron-heartbeat', 'error', expect.any(Date), expect.objectContaining({ processed: 2 }));
 });
 
-test('非 Error 例外でも 500（String 化）', async () => {
+test('非 Error 例外の死活判定失敗も判定失敗として扱う', async () => {
   (getStaleCronJobs as jest.Mock).mockRejectedValue('plain-string');
   const res = await GET(makeRequest());
-  expect(res.status).toBe(500);
-  expect(logCronRun).toHaveBeenCalledWith('cron-heartbeat', 'error', expect.any(Date), expect.objectContaining({ error_msg: 'plain-string' }));
+  expect(res.status).toBe(503);
 });
 
 describe('運営宛お問い合わせの対応漏れ確認（日本時間 9:07 の回だけ）', () => {

@@ -9,9 +9,8 @@
  */
 
 import { NextResponse } from 'next/server';
-import { serverError } from '@/lib/with-route';
 import { checkCronAuth } from '@/lib/cron-auth';
-import { logCronRun } from '@/lib/cron-logger';
+import { cronError, logCronRun } from '@/lib/cron-logger';
 import { alertWarning } from '@/lib/alert';
 import { getStaleCronJobs } from '@/lib/cron-heartbeat';
 import { summarizeDependencyError } from '@/lib/err';
@@ -20,6 +19,7 @@ import { isInquiryBacklogReportTime, reportInquiryBacklog, claimInquiryBacklogRe
 import { deliverOperatorNotices, enqueueOperatorReports, isOperatorMorningReportDue, type DeliveryResult, type ReportKind, type ReportResult } from '@/lib/operator-notice-outbox';
 import type { SupabaseClient } from '@supabase/supabase-js';
 import { DeadlineExceeded, withDeadline } from '@/lib/deadline';
+import { serverError } from '@/lib/with-route';
 
 /**
  * 1回の実行全体の時間の割り当て（maxDuration 60秒の内側）。各段は「残り時間 − 記録の取り置き」までしか待たず、
@@ -54,10 +54,10 @@ export async function GET(request: Request) {
     // 自身は他ジョブの停止判定から除外する。cron-heartbeat 自身の停止・GitHub Actions の全停止は
     // /api/health の cron probe が heartbeat の鮮度を直接見て degraded 報告する（監視系の自己監視）。
     const { stale, missing = [], queryErrors } = await withDeadline(getStaleCronJobs(startedAt.getTime(), { excludeName: SELF }), stepMs(), 'stale-jobs')
-      // 応答が来なければ判定失敗として扱い、後ろの通知の処理と記録は続ける（ON-18）
+      // 応答が来ない・読めないときは判定失敗として扱い、後ろの通知の処理と記録は続ける（ON-18）
       .catch((e: unknown) => {
-        if (!(e instanceof DeadlineExceeded)) throw e;
-        return { stale: [], missing: [], queryErrors: ['cron 実行履歴: 応答がありませんでした'] };
+        console.error('[cron-heartbeat] stale jobs check failed', { errorMessage: summarizeDependencyError(e) });
+        return { stale: [], missing: [], queryErrors: [e instanceof DeadlineExceeded ? 'cron 実行履歴: 応答がありませんでした' : 'cron 実行履歴: 読めませんでした'] };
       });
 
     // 停止疑い、または一部ジョブの判定失敗（DB エラー）があれば通報する。
@@ -139,7 +139,9 @@ export async function GET(request: Request) {
     return NextResponse.json({ stale: stale.map((s) => s.name), missing: missing.map((s) => s.name), queryErrors }, { status: queryErrors.length > 0 ? 503 : 200 });
   } catch (e) {
     console.error('[cron-heartbeat] Error:', { errorMessage: summarizeDependencyError(e) });
-    await record('error', { error_msg: summarizeDependencyError(e) });
-    return serverError('cron-heartbeat', e, `/api/cron/${SELF}`, 'Internal error');
+    // cron 共通の cronError で記録と 500 をまとめる（実行記録が Slack に知らせるので重ねて通知しない・ON-26）。
+    // 記録が取り置きの時間内に終わらなければ、serverError で知らせて 500 を返す
+    return withDeadline(cronError(SELF, startedAt, e), Math.max(1, Math.min(RECORD_RESERVE_MS, deadline - Date.now())), 'cron-log')
+      .catch(() => serverError('cron-heartbeat', e, `/api/cron/${SELF}`, 'Internal error'));
   }
 }
