@@ -11,6 +11,7 @@
 import { NextResponse } from 'next/server';
 import { checkCronAuth } from '@/lib/cron-auth';
 import { cronError, logCronRun } from '@/lib/cron-logger';
+import { runAfterResponse } from '@/lib/after-response';
 import { alertWarning } from '@/lib/alert';
 import { getStaleCronJobs } from '@/lib/cron-heartbeat';
 import { summarizeDependencyError } from '@/lib/err';
@@ -19,7 +20,6 @@ import { isInquiryBacklogReportTime, reportInquiryBacklog, claimInquiryBacklogRe
 import { deliverOperatorNotices, enqueueOperatorReports, isOperatorMorningReportDue, type DeliveryResult, type ReportKind, type ReportResult } from '@/lib/operator-notice-outbox';
 import type { SupabaseClient } from '@supabase/supabase-js';
 import { DeadlineExceeded, withDeadline } from '@/lib/deadline';
-import { serverError } from '@/lib/with-route';
 
 /**
  * 1回の実行全体の時間の割り当て（maxDuration 60秒の内側）。各段は「残り時間 − 記録の取り置き」までしか待たず、
@@ -46,14 +46,17 @@ export async function GET(request: Request) {
   /** この段で待ってよい時間（記録の取り置きを残す。尽きていれば 1ms＝すぐ打ち切り） */
   const stepMs = () => Math.max(1, Math.min(STEP_MAX_MS, deadline - RECORD_RESERVE_MS - DELIVERY_RESERVE_MS - Date.now()));
   /** 実行記録を書く。応答が来なくても、書けなくても、Slack に知らせて応答は返す */
-  const record = (status: 'success' | 'error', fields: Parameters<typeof logCronRun>[3]) =>
-    withDeadline(logCronRun(SELF, status, startedAt, fields), Math.max(1, Math.min(RECORD_RESERVE_MS, deadline - Date.now())), 'cron-log')
+  const record = (status: 'success' | 'error', fields: Parameters<typeof logCronRun>[3]) => {
+    // error の通知は logCronRun が保存の前に登録する。保存を待ち切れなければ、残りは応答の後も続けさせ
+    // （Workers が応答で処理を打ち切らない・ON-30）、保存の失敗は logCronRun 自身が知らせる（ここで重ねない・ON-26）
+    const logP = logCronRun(SELF, status, startedAt, fields);
+    return withDeadline(logP, Math.max(1, Math.min(RECORD_RESERVE_MS, deadline - Date.now())), 'cron-log')
       .catch((e: unknown) => {
         console.error('[cron-heartbeat] cron log write failed', { errorMessage: summarizeDependencyError(e) });
-        // 待ちを打ち切っただけなら、遅れて終わった記録の処理（logCronRun）が保存の失敗も error も自分で知らせる（ON-26）
-        if (e instanceof DeadlineExceeded) return;
+        if (e instanceof DeadlineExceeded) { runAfterResponse(() => logP.then(() => undefined, () => undefined)); return; }
         alertWarning('cron 死活監視: 実行記録を書けませんでした', { route: `/api/cron/${SELF}`, extra: { status, error_msg: summarizeDependencyError(e) } });
       });
+  };
   try {
     // 運営への通知（src/lib/operator-notice-outbox.ts の送信待ち）。毎回、店舗確認の書類の提出を積み、
     // 朝の回は書類の確認待ちと審査待ち（通報・自動検知・医療広告の表現）も積んでから、届いていない分を送る。
@@ -148,9 +151,8 @@ export async function GET(request: Request) {
     return NextResponse.json({ stale: stale.map((s) => s.name), missing: missing.map((s) => s.name), queryErrors }, { status: queryErrors.length > 0 ? 503 : 200 });
   } catch (e) {
     console.error('[cron-heartbeat] Error:', { errorMessage: summarizeDependencyError(e) });
-    // cron 共通の cronError で記録と 500 をまとめる（実行記録が Slack に知らせるので重ねて通知しない・ON-26）。
-    // 記録が取り置きの時間内に終わらなければ、serverError で知らせて 500 を返す
-    return withDeadline(cronError(SELF, startedAt, e), Math.max(1, Math.min(RECORD_RESERVE_MS, deadline - Date.now())), 'cron-log')
-      .catch(() => serverError('cron-heartbeat', e, `/api/cron/${SELF}`, 'Internal error'));
+    // 記録（logCronRun）が保存の前に error を通知するので、ここでは重ねて通知しない（ON-26）。
+    // 保存を待ち切れなくても通知は登録済みで、保存は応答の後も続く（ON-30）
+    return cronError(SELF, startedAt, e, { waitMs: Math.max(1, Math.min(RECORD_RESERVE_MS, deadline - Date.now())) });
   }
 }

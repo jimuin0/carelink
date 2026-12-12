@@ -126,6 +126,22 @@ describe('deliverOperatorNotices', () => {
     expect(await deliverOperatorNotices(db, NOW)).toEqual({ sent: 1, failed: 1, deferred: true });
   });
 
+  test('2回目以降の取り出しが応答しなくても、それまでの結果を返す（ON-29）', async () => {
+    jest.useFakeTimers();
+    const { db } = fakeDb([{ data: [row('a')] }, {}]);
+    const orig = (db as unknown as { rpc: (...a: unknown[]) => unknown }).rpc;
+    let n = 0;
+    (db as unknown as { rpc: (...a: unknown[]) => unknown }).rpc = (...a: unknown[]) => {
+      n += 1;
+      if (n === 1) return orig(...a);
+      return { abortSignal: () => new Promise(() => {}) };
+    };
+    const p = deliverOperatorNotices(db, NOW, undefined, 40_000);
+    await jest.advanceTimersByTimeAsync(60_000);
+    expect(await p).toEqual({ sent: 1, failed: 1, deferred: true });
+    jest.useRealTimers();
+  });
+
   test('形の違う行・両方届かない行・送信済みにできない行・2行返った応答は失敗に数え、次の行を送る', async () => {
     (notifyOperator as jest.Mock).mockResolvedValueOnce({ slack: true, email: false })
       .mockResolvedValueOnce({ slack: false, email: false })

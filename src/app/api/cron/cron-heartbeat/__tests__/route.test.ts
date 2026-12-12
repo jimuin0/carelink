@@ -131,37 +131,12 @@ test('死活判定が例外でも送信待ちは送り、判定失敗として 5
   expect(logCronRun).toHaveBeenCalledWith('cron-heartbeat', 'error', expect.any(Date), expect.objectContaining({ error_msg: 'cron 実行履歴を取得できず死活を判定できませんでした' }));
 });
 
-test('想定外の例外は cronError で記録と 500 をまとめ、重ねて通知しない（ON-26）', async () => {
+test('想定外の例外は実行記録（保存の前に通知する）だけで知らせ、500 を返す（ON-26）', async () => {
   (getStaleCronJobs as jest.Mock).mockResolvedValue({ stale: [], missing: [], queryErrors: [] });
   (createServiceRoleClient as jest.Mock).mockImplementationOnce(() => { throw new Error('boom'); });
   const res = await GET(makeRequest());
   expect(res.status).toBe(500);
-  expect(cronError).toHaveBeenCalledWith('cron-heartbeat', expect.any(Date), expect.any(Error));
-});
-
-test('実行記録の保存を待ち切れなかったときは、ここでは警告しない（遅れて終わった記録の処理が知らせる・ON-26）', async () => {
-  (getStaleCronJobs as jest.Mock).mockResolvedValue({ stale: [], missing: [], queryErrors: [] });
-  (logCronRun as jest.Mock).mockImplementationOnce(() => new Promise(() => {}));
-  const p = GET(makeRequest());
-  await jest.advanceTimersByTimeAsync(60_000);
-  expect((await p).status).toBe(200);
-  expect(alertWarning).not.toHaveBeenCalled();
-});
-
-test('実行記録の保存が例外で終わったときは、ここで警告する', async () => {
-  (getStaleCronJobs as jest.Mock).mockResolvedValue({ stale: [], missing: [], queryErrors: [] });
-  (logCronRun as jest.Mock).mockRejectedValueOnce(new Error('log down'));
-  expect((await GET(makeRequest())).status).toBe(200);
-  expect(alertWarning).toHaveBeenCalledWith('cron 死活監視: 実行記録を書けませんでした', expect.anything());
-});
-
-test('cronError が取り置きの時間内に終わらなければ serverError で 500', async () => {
-  (getStaleCronJobs as jest.Mock).mockResolvedValue({ stale: [], missing: [], queryErrors: [] });
-  (createServiceRoleClient as jest.Mock).mockImplementationOnce(() => { throw new Error('boom'); });
-  (cronError as jest.Mock).mockImplementationOnce(() => new Promise(() => {}));
-  const p = GET(makeRequest());
-  await jest.advanceTimersByTimeAsync(60_000);
-  expect((await p).status).toBe(500);
+  expect(cronError).toHaveBeenCalledWith('cron-heartbeat', expect.any(Date), expect.any(Error), { waitMs: expect.any(Number) });
 });
 
 test('実行履歴なしのみでも警告・応答・監査ログへ残す', async () => {
@@ -351,4 +326,11 @@ describe('運営への通知の送信待ち（毎回送り直す）', () => {
     expect(logCronRun).toHaveBeenCalledWith('cron-heartbeat', 'error', expect.any(Date),
       expect.objectContaining({ error_msg: '運営への通知を送れませんでした（送信待ちに残っています）' }));
   });
+});
+
+test('実行記録の保存が例外で終わったときは、ここで警告する', async () => {
+  (getStaleCronJobs as jest.Mock).mockResolvedValue({ stale: [], missing: [], queryErrors: [] });
+  (logCronRun as jest.Mock).mockRejectedValueOnce(new Error('log down'));
+  expect((await GET(makeRequest())).status).toBe(200);
+  expect(alertWarning).toHaveBeenCalledWith('cron 死活監視: 実行記録を書けませんでした', expect.anything());
 });

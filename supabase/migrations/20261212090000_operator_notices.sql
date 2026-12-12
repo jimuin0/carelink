@@ -41,6 +41,17 @@ LANGUAGE sql
 SECURITY INVOKER
 SET search_path = ''
 AS $$
+  -- Slack に届き、メールの期限（23時間）が過ぎた行は、もう送るものが無いので送信済みとして閉じる（ON-27）
+  WITH closed AS (
+    UPDATE public.operator_notices d
+       SET sent_at = p_now
+     WHERE d.sent_at IS NULL
+       AND d.slack_sent_at IS NOT NULL
+       AND d.email_sent_at IS NULL
+       AND d.created_at < p_now - interval '23 hours'
+       AND (p_keys IS NULL OR d.key = ANY (p_keys))
+    RETURNING d.key
+  )
   UPDATE public.operator_notices n
      SET claimed_at = p_now
    WHERE n.key IN (

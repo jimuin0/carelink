@@ -2592,7 +2592,7 @@
 "function|checkout_booking_with_points_atomic(p_actor_id uuid, p_booking_id uuid, p_expected_status text, p_expected_updated_at timestamp with time zone, p_charges jsonb, p_paid_amount integer, p_complete boolean)|returns=TABLE(id uuid, total_price integer, points_earned integer)|volatile=v|secdef=f|body_md5=0c25ded0c79d0d2bbc79c10baabd4b8f",
 "function|claim_line_support_delivery(p_delivery_id uuid, p_knowledge_revision text, p_expected_reply text)|returns=jsonb|volatile=v|secdef=t|body_md5=5f3fcca63c8eba724928965e55c6d32b",
 "function|claim_line_support_event(p_event_id text, p_lease_id uuid)|returns=jsonb|volatile=v|secdef=t|body_md5=f4f6a4b0d46a11032478df37cdf29cd8",
-"function|claim_operator_notices(p_now timestamp with time zone, p_limit integer, p_keys text[])|returns=TABLE(key text, payload jsonb, slack_sent boolean, email_sent boolean, email_until timestamp with time zone)|volatile=v|secdef=f|body_md5=3d91c7868805980964826c44f179fdbf",
+"function|claim_operator_notices(p_now timestamp with time zone, p_limit integer, p_keys text[])|returns=TABLE(key text, payload jsonb, slack_sent boolean, email_sent boolean, email_until timestamp with time zone)|volatile=v|secdef=f|body_md5=832ad47dcd5302fb9fc5bd57617b5f0a",
 "function|claim_threads_article(p_post_id uuid)|returns=jsonb|volatile=v|secdef=t|body_md5=becbdbdb24f1bac269bac153333f5be8",
 "function|claim_webhook_retry_queue_v2(p_job_ids uuid[], p_claimed_at timestamp with time zone)|returns=SETOF public.webhook_retry_queue|volatile=v|secdef=f|body_md5=d07d765151471f33708a2e41a15fede6",
 "function|cleanup_deleting_account_personal_data()|returns=trigger|volatile=v|secdef=t|body_md5=d802d4c9ac93f88a93c6b0036818587a",
