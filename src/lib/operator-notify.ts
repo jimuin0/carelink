@@ -28,7 +28,7 @@ function baseUrl(): string {
   return (process.env.NEXT_PUBLIC_BASE_URL || 'https://carelink-jp.com').replace(/\/+$/, '');
 }
 
-export async function notifyOperator(notice: OperatorNotice): Promise<{ slack: boolean; email: boolean }> {
+export async function notifyOperator(notice: OperatorNotice, options: { idempotencyKey?: string } = {}): Promise<{ slack: boolean; email: boolean }> {
   const url = notice.adminPath ? `${baseUrl()}${notice.adminPath}` : null;
   const lines = [...notice.lines, ...(notice.whereToCheck ? [{ label: '確認する場所', value: notice.whereToCheck }] : [])];
   // 見出し・項目とも plain_text で送る（利用者が入れた値を Slack の書式として解釈させない・Codex 指摘 ON-08）
@@ -45,6 +45,7 @@ export async function notifyOperator(notice: OperatorNotice): Promise<{ slack: b
     sendOperatorNotification({
       subject: `【CareLink 運営】${notice.title}`,
       lines: [...lines, ...(url ? [{ label: '管理画面', value: url }] : [])],
+      ...(options.idempotencyKey ? { idempotencyKey: options.idempotencyKey } : {}),
     }).then((ok) => ok === true, () => false),
   ]);
   return { slack, email };

@@ -55,13 +55,12 @@ GRANT EXECUTE ON FUNCTION public.claim_operator_notices(timestamptz, integer, te
 -- アプリで書類・店舗・承認・保存先をページ送りで読み合わせる作りをやめた
 -- （読み合わせの途中の欠け・形の違い・応答待ちが通知漏れや欠けた報告を生んだ・Codex 指摘 ON-02・07・16・17）。
 -- 保存されたかどうかの正は storage.objects（承認・公開の判定 guard_listing_publication_verification と同じ）。
---  p_daily=false：書類の提出。保存先に登録内容（大きさ・種類）どおりの実物があり、保存から48時間以内の書類を書類ごとに1回。
---  p_daily=true（毎朝・別の呼び出し）：
---   ・保存から24時間以上確認されていない書類のある店舗、保存先の実物が登録内容と違う（保存時刻なしを含む）書類のある店舗、
+--  p_kind='submitted'：書類の提出。保存先に登録内容（大きさ・種類）どおりの実物があり、保存から48時間以内の書類を書類ごとに1回。
+--  p_kind='listing'（朝・別の呼び出し）：保存から24時間以上確認されていない書類のある店舗、保存先の実物が登録内容と違う（保存時刻なしを含む）書類のある店舗、
 --     承認後に店舗名・所在地が変わった店舗を1日1件。
---   ・審査待ちの投稿（moderation_queue の pending・escalated）を種類ごとに、同じ1つの集計から総数も作って1日1件。
+--  p_kind='moderation'（朝・別の呼び出し）：審査待ちの投稿（moderation_queue の pending・escalated）を種類ごとに、同じ1つの集計から総数も作って1日1件。
 -- 積んだ件数を返す。個人情報は入れない（店舗名・店舗ID・件数だけ）。
-CREATE FUNCTION public.enqueue_operator_reports(p_now timestamptz, p_daily boolean)
+CREATE FUNCTION public.enqueue_operator_reports(p_now timestamptz, p_kind text)
 RETURNS jsonb
 LANGUAGE plpgsql
 SECURITY DEFINER
@@ -77,16 +76,18 @@ DECLARE
   v_types jsonb;
   v_total integer;
 BEGIN
-  -- p_daily=false：書類の提出だけ。p_daily=true：朝の報告だけ（別の呼び出し＝別のトランザクションにして、
-  -- 朝の報告の失敗で提出の知らせが巻き戻らないようにする・Codex 指摘 ON-02）
-  IF NOT p_daily THEN
+  -- 種類ごとに別の呼び出し＝別のトランザクションにして、1つの失敗でほかが巻き戻らないようにする（Codex 指摘 ON-02・22）
+  IF p_kind NOT IN ('submitted', 'listing', 'moderation') THEN
+    RAISE EXCEPTION 'unknown kind %', p_kind USING ERRCODE = '22023';
+  END IF;
+  IF p_kind = 'submitted' THEN
   WITH uploaded AS (
     -- 保存先の実物が登録内容（大きさ・種類）と一致し、保存時刻があるものだけを「提出」とみなす（Codex 指摘 ON-07）
     SELECT d.id, d.facility_id, o.created_at AS uploaded_at
       FROM public.listing_verification_documents d
       JOIN storage.objects o ON o.bucket_id = 'listing-verification' AND o.name = d.object_path
      WHERE o.created_at IS NOT NULL
-       AND o.metadata->>'size' = d.byte_size::text
+       AND o.metadata->'size' = to_jsonb(d.byte_size)  -- JSON の数値だけ（文字列の "123" は受付処理と同じく不一致）
        AND o.metadata->>'mimetype' = d.mime_type
   ), added AS (
     INSERT INTO public.operator_notices (key, payload)
@@ -107,10 +108,11 @@ BEGIN
   RETURN jsonb_build_object('submitted', v_submitted, 'listingReport', 0, 'moderationReport', 0);
   END IF;
 
+  IF p_kind = 'listing' THEN
   -- 確認待ち（保存から24時間以上、承認に含まれていない書類）と、承認後の店舗情報の変更
   WITH uploaded AS (
     SELECT d.id, d.facility_id, o.created_at AS uploaded_at,
-           (o.created_at IS NULL OR o.metadata->>'size' IS DISTINCT FROM d.byte_size::text
+           (o.created_at IS NULL OR o.metadata->'size' IS DISTINCT FROM to_jsonb(d.byte_size)
              OR o.metadata->>'mimetype' IS DISTINCT FROM d.mime_type) AS mismatch
       FROM public.listing_verification_documents d
       JOIN storage.objects o ON o.bucket_id = 'listing-verification' AND o.name = d.object_path
@@ -159,7 +161,10 @@ BEGIN
     GET DIAGNOSTICS v_listing = ROW_COUNT;
   END IF;
 
-  -- 内訳と総数を同じ1つの集計から作る（別々に数えると、その間の受付・審査で食い違う・ON-21）
+  RETURN jsonb_build_object('submitted', 0, 'listingReport', v_listing, 'moderationReport', 0);
+  END IF;
+
+  -- p_kind = 'moderation'：内訳と総数を同じ1つの集計から作る（別々に数えると、その間の受付・審査で食い違う・ON-21）
   SELECT coalesce(jsonb_agg(jsonb_build_object('label', t.label, 'value', t.n || '件') ORDER BY t.ord), '[]'::jsonb),
          coalesce(sum(t.n), 0)::integer
     INTO v_types, v_total
@@ -182,9 +187,9 @@ BEGIN
     GET DIAGNOSTICS v_moderation = ROW_COUNT;
   END IF;
 
-  RETURN jsonb_build_object('submitted', 0, 'listingReport', v_listing, 'moderationReport', v_moderation);
+  RETURN jsonb_build_object('submitted', 0, 'listingReport', 0, 'moderationReport', v_moderation);
 END;
 $$;
-REVOKE ALL ON FUNCTION public.enqueue_operator_reports(timestamptz, boolean) FROM PUBLIC, anon, authenticated;
-GRANT EXECUTE ON FUNCTION public.enqueue_operator_reports(timestamptz, boolean) TO service_role;
+REVOKE ALL ON FUNCTION public.enqueue_operator_reports(timestamptz, text) FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.enqueue_operator_reports(timestamptz, text) TO service_role;
 COMMIT;

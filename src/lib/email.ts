@@ -701,6 +701,8 @@ export async function sendNewQuestionNotification(data: {
 export async function sendOperatorNotification(data: {
   subject: string;
   lines: { label: string; value: string }[];
+  /** 同じ出来事の送り直しを Resend が1通にまとめるための鍵（受付から24時間有効・Codex 指摘 ON-01） */
+  idempotencyKey?: string;
 }): Promise<boolean> {
   const resend = getResend();
   if (!resend) return false;
@@ -715,7 +717,7 @@ export async function sendOperatorNotification(data: {
     subject: escSubject(data.subject),
     html: wrapHtml(`<table style="width:100%;border-collapse:collapse;margin:16px 0;">${rows}</table>`),
   // 受付IDの無い応答を送れたことにしない（運営への通知は送信済みにすると送り直さないため・Codex 指摘 ON-15）
-  }, 'operator_notification', { requireMessageId: true });
+  }, 'operator_notification', { requireMessageId: true, ...(data.idempotencyKey ? { idempotencyKey: data.idempotencyKey } : {}) });
 }
 
 /** 新規予約通知（施設向け） */

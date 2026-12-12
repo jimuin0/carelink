@@ -16,7 +16,8 @@ import { notifyOperator, type OperatorNotice } from '@/lib/operator-notify';
 /** DB への1回の問い合わせの上限時間。応答が来なくても後ろの処理と記録を止めない（Codex 指摘 ON-03・12・18） */
 const DB_TIMEOUT_MS = 10_000;
 const BATCH = 50;
-/** 1回の送信の巡回全体の上限。過ぎたら残りの行は送らずに返す（送信中の印の期限後に次の回が送る・ON-12） */
+/** 1回の送信の巡回全体の上限。過ぎたら残りの行は取り出さずに返す（次の回が送る・ON-12）。
+ * 最後の1件の送信済みの記録だけは、この上限の後も最大 DB_TIMEOUT_MS 待つ（送れた通知を送信済みにするため） */
 const DELIVERY_BUDGET_MS = 30_000;
 /** 1件の送信（Slack・メール）の上限 */
 const NOTIFY_TIMEOUT_MS = 15_000;
@@ -38,21 +39,25 @@ export async function enqueueOperatorNotice(db: SupabaseClient, key: string, not
   if (error) throw new Error('operator_notice_enqueue_failed');
 }
 
+/** 積んだ件数（その種類の分だけが 0 以上） */
 export type ReportResult = { submitted: number; listingReport: number; moderationReport: number };
 
 /**
  * 書類の提出・毎朝の確認待ち・審査待ちを送信待ちに積む（判定は DB の enqueue_operator_reports が1文で行う）。
  * 読めない・応答が来ない・結果の形が違うときは例外（「0件」と取り違えない）。
  */
-export async function enqueueOperatorReports(db: SupabaseClient, now: Date, daily: boolean): Promise<ReportResult> {
-  const { data, error } = await db.rpc('enqueue_operator_reports', { p_now: now.toISOString(), p_daily: daily }).abortSignal(timeout());
+export type ReportKind = 'submitted' | 'listing' | 'moderation';
+
+export async function enqueueOperatorReports(db: SupabaseClient, now: Date, kind: ReportKind, timeoutMs = DB_TIMEOUT_MS): Promise<ReportResult> {
+  const { data, error } = await withDeadline(
+    db.rpc('enqueue_operator_reports', { p_now: now.toISOString(), p_kind: kind }).abortSignal(AbortSignal.timeout(Math.max(1, timeoutMs))),
+    Math.max(1, timeoutMs), 'reports');
   if (error) throw new Error('operator_reports_failed');
   const count = z.number().int().min(0);
   return z.object({ submitted: count, listingReport: count, moderationReport: count }).strict().parse(data);
 }
 
-/** skipped：巡回の上限時間を過ぎて送らなかった行（次の回が送る） */
-export type DeliveryResult = { sent: number; failed: number; skipped: number };
+export type DeliveryResult = { sent: number; failed: number };
 
 /**
  * 送信待ちを送る。DB の claim_operator_notices が、ほかの回が掴んでいない行だけを1文で「送信中」にして返す
@@ -60,29 +65,45 @@ export type DeliveryResult = { sent: number; failed: number; skipped: number };
  * keys を渡せばその出来事だけを取り出して送る。
  * 取り出せない・応答が来ないときは例外。送れなかった行・送信済みにできなかった行は failed に数えて次へ進む。
  */
-export async function deliverOperatorNotices(db: SupabaseClient, now: Date, keys?: string[]): Promise<DeliveryResult> {
-  const { data, error } = await db.rpc('claim_operator_notices', { p_now: now.toISOString(), p_limit: BATCH, p_keys: keys ?? null }).abortSignal(timeout());
-  if (error || !Array.isArray(data)) throw new Error('operator_notice_read_failed');
-  const result: DeliveryResult = { sent: 0, failed: 0, skipped: 0 };
-  const deadline = Date.now() + DELIVERY_BUDGET_MS;
+export async function deliverOperatorNotices(db: SupabaseClient, now: Date, keys?: string[], budgetMs = DELIVERY_BUDGET_MS): Promise<DeliveryResult> {
+  const result: DeliveryResult = { sent: 0, failed: 0 };
+  const deadline = Date.now() + budgetMs;
+  const left = () => deadline - Date.now();
   const seen = new Set<string>();
-  for (const raw of data) {
-    if (Date.now() >= deadline) { result.skipped += 1; continue; }
-    const row = claimedRow.safeParse(raw);
+  // 1行ずつ取り出す。取り出した行だけが「送信中」になるので、時間切れで試せなかった行に印は付かず、
+  // 次の回で先頭から試される（まとめて取り出すと、試せなかった行まで印が付いて後回しになる・Codex 指摘 ON-12）
+  for (let i = 0; i < BATCH && left() > 0; i++) {
+    const claimed = await withDeadline(
+      db.rpc('claim_operator_notices', { p_now: now.toISOString(), p_limit: 1, p_keys: keys ?? null }).abortSignal(AbortSignal.timeout(Math.max(1, left()))),
+      Math.max(1, left()), 'claim');
+    if (claimed.error || !Array.isArray(claimed.data)) {
+      if (i === 0) throw new Error('operator_notice_read_failed');
+      result.failed += 1; break;
+    }
+    if (claimed.data.length === 0) break;
+    if (claimed.data.length > 1) { result.failed += claimed.data.length; continue; }
+    const row = claimedRow.safeParse(claimed.data[0]);
     const payload = row.success ? payloadSchema.safeParse(row.data.payload) : null;
     if (!row.success || !payload?.success) { result.failed += 1; continue; }
-    // 頼んだ鍵以外・同じ鍵の2行目は送らない（DB の返り値を信じきらない・ON-14）
+    // 頼んだ鍵以外・同じ鍵の2回目は送らない（DB の返り値を信じきらない・ON-14）
     if ((keys && !keys.includes(row.data.key)) || seen.has(row.data.key)) { result.failed += 1; continue; }
     seen.add(row.data.key);
-    const sent = await withDeadline(notifyOperator(payload.data as OperatorNotice), NOTIFY_TIMEOUT_MS, 'notify')
-      .catch(() => ({ slack: false, email: false }));
+    // 1件の送信も残り時間を超えて待たない（巡回全体の上限を守る・ON-12）
+    const sent = await withDeadline(notifyOperator(payload.data as OperatorNotice, { idempotencyKey: `operator-notice/${row.data.key}` }),
+      Math.max(1, Math.min(NOTIFY_TIMEOUT_MS, left())), 'notify').catch(() => ({ slack: false, email: false }));
     if (!sent.slack && !sent.email) { result.failed += 1; continue; }
-    // 送れたのに送信済みにできなかったときは、印の期限後に重ねて送ることがある（取りこぼしより重複を選ぶ）
-    const done = await db.from('operator_notices').update({ sent_at: new Date().toISOString() }).eq('key', row.data.key)
-      .abortSignal(timeout()).then((r) => r, () => ({ error: 'timeout' }));
+    // 送れたのに送信済みにできなかったときは、印の期限後に重ねて送ることがある（取りこぼしより重複を選ぶ。メールは鍵で1通にまとまる）
+    const done = await withDeadline(
+      db.from('operator_notices').update({ sent_at: new Date().toISOString() }).eq('key', row.data.key).abortSignal(timeout()),
+      Math.max(1, Math.min(DB_TIMEOUT_MS, left() + DB_TIMEOUT_MS)), 'done').then((r) => r, () => ({ error: 'timeout' }));
     if (done.error) { result.failed += 1; continue; }
     result.sent += 1;
   }
   return result;
 }
 
+
+/** 朝の報告（書類確認・審査待ち）を積む時間か。日本時間9時以降なら毎回（その日の鍵で1回にまとまる） */
+export function isOperatorMorningReportDue(now: Date): boolean {
+  return new Date(now.getTime() + 9 * 3600_000).getUTCHours() >= 9;
+}

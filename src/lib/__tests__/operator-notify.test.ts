@@ -57,3 +57,10 @@ test.each([
   slack.mockResolvedValue(result);
   expect((await notifyOperator({ title: 't', lines: [] })).slack).toBe(false);
 });
+
+test('冪等キーをメールへ渡す（渡さなければ付けない）', async () => {
+  await notifyOperator({ title: 't', lines: [] }, { idempotencyKey: 'operator-notice/k' });
+  expect(mail).toHaveBeenLastCalledWith(expect.objectContaining({ idempotencyKey: 'operator-notice/k' }));
+  await notifyOperator({ title: 't', lines: [] });
+  expect(mail.mock.calls.at(-1)[0]).not.toHaveProperty('idempotencyKey');
+});

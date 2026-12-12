@@ -8097,7 +8097,7 @@ export type Database = {
         Returns: { key: string; payload: Json }[]
       }
       enqueue_operator_reports: {
-        Args: { p_daily: boolean; p_now: string }
+        Args: { p_kind: string; p_now: string }
         Returns: Json
       }
       get_user_points_balance: { Args: { p_user_id: string }; Returns: number }

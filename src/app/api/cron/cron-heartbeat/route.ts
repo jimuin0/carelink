@@ -9,19 +9,26 @@
  */
 
 import { NextResponse } from 'next/server';
+import { serverError } from '@/lib/with-route';
 import { checkCronAuth } from '@/lib/cron-auth';
-import { logCronRun, cronError } from '@/lib/cron-logger';
+import { logCronRun } from '@/lib/cron-logger';
 import { alertWarning } from '@/lib/alert';
 import { getStaleCronJobs } from '@/lib/cron-heartbeat';
 import { summarizeDependencyError } from '@/lib/err';
 import { createServiceRoleClient } from '@/lib/supabase-server';
 import { isInquiryBacklogReportTime, reportInquiryBacklog, claimInquiryBacklogReport } from '@/lib/inquiry-backlog';
-import { deliverOperatorNotices, enqueueOperatorReports, type DeliveryResult, type ReportResult } from '@/lib/operator-notice-outbox';
+import { deliverOperatorNotices, enqueueOperatorReports, isOperatorMorningReportDue, type DeliveryResult, type ReportKind, type ReportResult } from '@/lib/operator-notice-outbox';
 import type { SupabaseClient } from '@supabase/supabase-js';
 import { DeadlineExceeded, withDeadline } from '@/lib/deadline';
 
-/** DB の読み書き1つの上限。応答が来なくても後ろの確認と記録を続ける（Codex 指摘 ON-18） */
-const STEP_TIMEOUT_MS = 15_000;
+/**
+ * 1回の実行全体の時間の割り当て（maxDuration 60秒の内側）。各段は「残り時間 − 記録の取り置き」までしか待たず、
+ * 最後の実行記録には必ず RECORD_RESERVE_MS を残す。段ごとの上限を足し合わせる作りだと、
+ * 重なったときに 60秒を超えて記録に届かなかった（Codex 指摘 ON-18）。
+ */
+const RUN_BUDGET_MS = 50_000;
+const RECORD_RESERVE_MS = 8_000;
+const STEP_MAX_MS = 15_000;
 
 export const dynamic = 'force-dynamic';
 export const maxDuration = 60;
@@ -33,10 +40,20 @@ export async function GET(request: Request) {
   if (cronAuthError) return cronAuthError;
 
   const startedAt = new Date();
+  const deadline = startedAt.getTime() + RUN_BUDGET_MS;
+  /** この段で待ってよい時間（記録の取り置きを残す。尽きていれば 1ms＝すぐ打ち切り） */
+  const stepMs = () => Math.max(1, Math.min(STEP_MAX_MS, deadline - RECORD_RESERVE_MS - Date.now()));
+  /** 実行記録を書く。応答が来なくても、書けなくても、Slack に知らせて応答は返す */
+  const record = (status: 'success' | 'error', fields: Parameters<typeof logCronRun>[3]) =>
+    withDeadline(logCronRun(SELF, status, startedAt, fields), Math.max(1, Math.min(RECORD_RESERVE_MS, deadline - Date.now())), 'cron-log')
+      .catch((e: unknown) => {
+        console.error('[cron-heartbeat] cron log write failed', { errorMessage: summarizeDependencyError(e) });
+        alertWarning('cron 死活監視: 実行記録を書けませんでした', { route: `/api/cron/${SELF}`, extra: { status, error_msg: summarizeDependencyError(e) } });
+      });
   try {
     // 自身は他ジョブの停止判定から除外する。cron-heartbeat 自身の停止・GitHub Actions の全停止は
     // /api/health の cron probe が heartbeat の鮮度を直接見て degraded 報告する（監視系の自己監視）。
-    const { stale, missing = [], queryErrors } = await withDeadline(getStaleCronJobs(startedAt.getTime(), { excludeName: SELF }), STEP_TIMEOUT_MS, 'stale-jobs')
+    const { stale, missing = [], queryErrors } = await withDeadline(getStaleCronJobs(startedAt.getTime(), { excludeName: SELF }), stepMs(), 'stale-jobs')
       // 応答が来なければ判定失敗として扱い、後ろの通知の処理と記録は続ける（ON-18）
       .catch((e: unknown) => {
         if (!(e instanceof DeadlineExceeded)) throw e;
@@ -75,7 +92,7 @@ export async function GET(request: Request) {
     if (isInquiryBacklogReportTime(startedAt)) {
       try {
         const db = createServiceRoleClient();
-        inquiryBacklog = await withDeadline(reportInquiryBacklog(db, startedAt, { claim: () => claimInquiryBacklogReport(db, startedAt) }), STEP_TIMEOUT_MS, 'inquiry-backlog');
+        inquiryBacklog = await withDeadline(reportInquiryBacklog(db, startedAt, { claim: () => claimInquiryBacklogReport(db, startedAt) }), stepMs(), 'inquiry-backlog');
       } catch (e) {
         console.error('[cron-heartbeat] inquiry backlog check failed', { errorMessage: summarizeDependencyError(e) });
         inquiryBacklog = 'failed';
@@ -85,48 +102,44 @@ export async function GET(request: Request) {
     // 朝の回は書類の確認待ちと審査待ち（通報・自動検知・医療広告の表現）も積んでから、届いていない分を送る。
     // 2026年12月、書類の提出に誰も気づかず SOY-KUFU の2店の承認が5日止まったため。
     // 積めない・送れないときは run を error にして黙らない（送信待ちに残り、次の回が送り直す）。
-    const dailyReport = isInquiryBacklogReportTime(startedAt);
-    const operatorDb = createServiceRoleClient() as SupabaseClient;
-    // 書類の提出と朝の報告は別の呼び出し（片方の失敗で他方が巻き戻らない・ON-02）
-    let reports: ReportResult | 'failed' = 'failed';
-    let dailyReports: ReportResult | 'failed' | 'skipped' = 'skipped';
-    let delivery: DeliveryResult | 'failed' = 'failed';
-    try {
-      reports = await enqueueOperatorReports(operatorDb, startedAt, false);
-    } catch (e) {
-      console.error('[cron-heartbeat] operator reports failed', { errorMessage: summarizeDependencyError(e) });
-    }
-    if (dailyReport) {
+        const operatorDb = createServiceRoleClient() as SupabaseClient;
+    // 書類の提出・朝の書類確認・朝の審査待ちは、それぞれ別の呼び出し（1つの失敗でほかが巻き戻らない・ON-02・22）。
+    // 朝の2つは日本時間9時以降の毎回呼ぶ（その日の鍵で1回にまとまるので、9:07 に失敗しても次の回が積む）。
+    const morning = isOperatorMorningReportDue(startedAt);
+    const enqueue = async (kind: ReportKind): Promise<ReportResult | 'failed'> => {
       try {
-        dailyReports = await enqueueOperatorReports(operatorDb, startedAt, true);
+        return await enqueueOperatorReports(operatorDb, startedAt, kind, stepMs());
       } catch (e) {
-        dailyReports = 'failed';
-        console.error('[cron-heartbeat] operator daily reports failed', { errorMessage: summarizeDependencyError(e) });
+        console.error('[cron-heartbeat] operator reports failed', { kind, errorMessage: summarizeDependencyError(e) });
+        return 'failed';
       }
-    }
-    // 積めなかった回でも、既に積まれている送信待ちは送る
+    };
+    const reports = await enqueue('submitted');
+    const listingReports: ReportResult | 'failed' | 'skipped' = morning ? await enqueue('listing') : 'skipped';
+    const moderationReports: ReportResult | 'failed' | 'skipped' = morning ? await enqueue('moderation') : 'skipped';
+    let delivery: DeliveryResult | 'failed' = 'failed';
+    // 積めなかった種類があっても、既に積まれている送信待ちは送る
     try {
-      delivery = await deliverOperatorNotices(operatorDb, startedAt);
+      delivery = await deliverOperatorNotices(operatorDb, startedAt, undefined, Math.max(1, deadline - RECORD_RESERVE_MS - Date.now()));
     } catch (e) {
       console.error('[cron-heartbeat] operator notice delivery failed', { errorMessage: summarizeDependencyError(e) });
     }
-    const operatorFailed = reports === 'failed' || dailyReports === 'failed' || delivery === 'failed' || delivery.failed > 0;
+    const reportFailed = reports === 'failed' || listingReports === 'failed' || moderationReports === 'failed';
+    const operatorFailed = reportFailed || delivery === 'failed' || delivery.failed > 0;
     const failed = queryErrors.length > 0 || inquiryBacklog === 'failed' || operatorFailed;
 
-    // 記録が応答しなくても、応答は返す（記録できなかったことはログに残す）
-    await withDeadline(logCronRun(SELF, failed ? 'error' : 'success', startedAt, {
+    await record(failed ? 'error' : 'success', {
       processed: stale.length + missing.length,
       ...(queryErrors.length > 0 ? { error_msg: 'cron 実行履歴を取得できず死活を判定できませんでした' }
         : inquiryBacklog === 'failed' ? { error_msg: '運営宛お問い合わせの対応漏れを確認できませんでした' }
-        : reports === 'failed' || dailyReports === 'failed' ? { error_msg: '運営に知らせる出来事（書類の提出・確認待ち・審査待ち）を確認できませんでした' }
+        : reportFailed ? { error_msg: '運営に知らせる出来事（書類の提出・確認待ち・審査待ち）を確認できませんでした' }
         : operatorFailed ? { error_msg: '運営への通知を送れませんでした（送信待ちに残っています）' } : {}),
-      meta: { stale: stale.map((s) => s.name), missing: missing.map((s) => s.name), queryErrors, inquiryBacklog, operatorReports: reports, operatorDailyReports: dailyReports, operatorNotices: delivery },
-    }), STEP_TIMEOUT_MS, 'cron-log').catch((e) => {
-      console.error('[cron-heartbeat] cron log write failed', { errorMessage: summarizeDependencyError(e) });
+      meta: { stale: stale.map((s) => s.name), missing: missing.map((s) => s.name), queryErrors, inquiryBacklog, operatorReports: reports, operatorListingReports: listingReports, operatorModerationReports: moderationReports, operatorNotices: delivery },
     });
     return NextResponse.json({ stale: stale.map((s) => s.name), missing: missing.map((s) => s.name), queryErrors }, { status: queryErrors.length > 0 ? 503 : 200 });
   } catch (e) {
     console.error('[cron-heartbeat] Error:', { errorMessage: summarizeDependencyError(e) });
-    return cronError(SELF, startedAt, e);
+    await record('error', { error_msg: summarizeDependencyError(e) });
+    return serverError('cron-heartbeat', e, `/api/cron/${SELF}`, 'Internal error');
   }
 }

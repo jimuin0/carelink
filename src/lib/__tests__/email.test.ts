@@ -318,6 +318,12 @@ describe('sendNewInquiryNotification', () => {
     expect(args.html).toContain('テスト花子');
   });
 
+  test('冪等キーを渡すと Resend に同じ出来事を1通にまとめる鍵として渡す（Codex 指摘 ON-01）', async () => {
+    process.env.OPERATOR_NOTIFY_EMAIL = 'a@example.com';
+    await sendOperatorNotification({ subject: 'x', lines: [], idempotencyKey: 'operator-notice/k' });
+    expect(mockSend.mock.calls[0][1]).toEqual({ idempotencyKey: 'operator-notice/k' });
+  });
+
   test('受付IDの無い成功応答は送れたことにしない（運営への通知の送り直しを止めないため）', async () => {
     process.env.OPERATOR_NOTIFY_EMAIL = 'a@example.com';
     mockSend.mockResolvedValueOnce({ data: {}, error: null });
