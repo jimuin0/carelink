@@ -29,22 +29,29 @@ type Fetch = (input: string, init: RequestInit) => Promise<Response>;
 const SUBJECT_MAX = 120;
 const SLACK_ATTEMPTS = 3;
 
-/** RFC 2047 の encoded-word（=?charset?B/Q?...?=）を戻す。読めない文字コードは null */
+const ENCODED_WORD = /=\?([^?*\s]+)(?:\*[^?\s]*)?\?([BbQq])\?([^?\s]*)\?=/g;
+const BASE64 = /^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/;
+const Q_TEXT = /^(?:[^=]|=[0-9A-Fa-f]{2})*$/;
+
+/**
+ * RFC 2047 の encoded-word（=?charset[*lang]?B/Q?...?=）を戻す。
+ * 読めない文字コード・壊れた符号・戻しきれない encoded-word が残るときは null（生の表記を見せない）
+ */
 export function decodeMimeHeader(value: string): string | null {
   const joined = value.replace(/\?=\s+=\?/g, '?==?');
   let failed = false;
-  const decoded = joined.replace(/=\?([^?]+)\?([BbQq])\?([^?]*)\?=/g, (_all, charset: string, enc: string, text: string) => {
+  const decoded = joined.replace(ENCODED_WORD, (_all, charset: string, enc: string, text: string) => {
     try {
-      const bytes = enc.toUpperCase() === 'B'
-        ? Uint8Array.from(atob(text), (c) => c.charCodeAt(0))
-        : Uint8Array.from(text.replace(/_/g, ' ').replace(/=([0-9A-Fa-f]{2})/g, (_m, h: string) => String.fromCharCode(parseInt(h, 16))), (c) => c.charCodeAt(0));
-      return new TextDecoder(charset.trim().toLowerCase(), { fatal: true }).decode(bytes);
+      const b = enc.toUpperCase() === 'B';
+      if (b ? !BASE64.test(text) : !Q_TEXT.test(text)) throw new Error('malformed');
+      const binary = b ? atob(text) : text.replace(/_/g, ' ').replace(/=([0-9A-Fa-f]{2})/g, (_m, h: string) => String.fromCharCode(parseInt(h, 16)));
+      return new TextDecoder(charset.toLowerCase(), { fatal: true }).decode(Uint8Array.from(binary, (c) => c.charCodeAt(0)));
     } catch {
       failed = true;
       return '';
     }
   });
-  return failed ? null : decoded;
+  return failed || /=\?[^?\s]*\?/.test(decoded) ? null : decoded;
 }
 
 /** Slack の制御文字（< > &）を無害化し、改行を空白にする */
@@ -55,7 +62,7 @@ function slackSafe(text: string): string {
 export function supportMailText(message: Pick<InboundMail, 'from' | 'headers'>, now: Date): string {
   const rawSubject = message.headers.get('subject');
   const subject = rawSubject === null ? '（件名なし）' : decodeMimeHeader(rawSubject) ?? '（件名を読めませんでした）';
-  const shortSubject = [...subject].length > SUBJECT_MAX ? `${[...subject].slice(0, SUBJECT_MAX).join('')}…` : subject;
+  const shortSubject = [...subject].length > SUBJECT_MAX ? `${[...subject].slice(0, SUBJECT_MAX - 1).join('')}…` : subject;
   const received = new Intl.DateTimeFormat('ja-JP', {
     timeZone: 'Asia/Tokyo', year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit',
   }).format(now);
@@ -68,21 +75,32 @@ export function supportMailText(message: Pick<InboundMail, 'from' | 'headers'>, 
   ].join('\n');
 }
 
-async function postOnce(env: SupportMailEnv, text: string, fetchImpl: Fetch): Promise<'ok' | 'retry' | 'fail'> {
+type Attempt = { kind: 'ok' } | { kind: 'fail' } | { kind: 'retry'; afterMs?: number };
+const RETRY_AFTER_MAX_MS = 30_000;
+
+async function postOnce(env: SupportMailEnv, text: string, fetchImpl: Fetch): Promise<Attempt> {
+  let res: Response;
   try {
-    const res = await fetchImpl('https://slack.com/api/chat.postMessage', {
+    res = await fetchImpl('https://slack.com/api/chat.postMessage', {
       method: 'POST',
       headers: { Authorization: `Bearer ${env.SLACK_BOT_TOKEN}`, 'Content-Type': 'application/json; charset=utf-8' },
       body: JSON.stringify({ channel: env.SLACK_DEFAULT_CHANNEL, text, unfurl_links: false, unfurl_media: false }),
       signal: AbortSignal.timeout(10_000),
     });
-    if (res.status === 429 || res.status >= 500) return 'retry';
-    if (!res.ok) return 'fail';
-    const json = (await res.json()) as { ok?: unknown; ts?: unknown };
-    return json.ok === true && typeof json.ts === 'string' && json.ts.trim() !== '' ? 'ok' : 'fail';
   } catch {
-    return 'retry';
+    return { kind: 'retry' }; // 送れたか分からないのは通信が切れたときだけ
   }
+  if (res.status === 429) {
+    const seconds = Number(res.headers.get('retry-after'));
+    return { kind: 'retry', afterMs: Number.isFinite(seconds) && seconds > 0 ? Math.min(seconds * 1000, RETRY_AFTER_MAX_MS) : undefined };
+  }
+  if (res.status >= 500) return { kind: 'retry' };
+  if (res.status !== 200) return { kind: 'fail' };
+  // 受け付けた後の応答が壊れていても送り直さない（重ねて投稿しない）
+  const json: unknown = await res.json().catch(() => null);
+  if (typeof json !== 'object' || json === null) return { kind: 'fail' };
+  const { ok, ts } = json as { ok?: unknown; ts?: unknown };
+  return ok === true && typeof ts === 'string' && ts.trim() !== '' ? { kind: 'ok' } : { kind: 'fail' };
 }
 
 export async function notifySupportMail(
@@ -96,9 +114,9 @@ export async function notifySupportMail(
   const text = supportMailText(message, now);
   for (let attempt = 1; attempt <= SLACK_ATTEMPTS; attempt += 1) {
     const result = await postOnce(env, text, fetchImpl);
-    if (result === 'ok') return true;
-    if (result === 'fail' || attempt === SLACK_ATTEMPTS) break;
-    await wait(attempt * 2_000);
+    if (result.kind === 'ok') return true;
+    if (result.kind === 'fail' || attempt === SLACK_ATTEMPTS) break;
+    await wait(result.afterMs ?? attempt * 2_000);
   }
   console.error('[support-mail] Slack notification failed; the mail was forwarded to Gmail');
   return false;
@@ -108,8 +126,14 @@ export async function handleSupportMail(
   message: InboundMail, env: SupportMailEnv, ctx: { waitUntil(promise: Promise<unknown>): void },
   options?: Parameters<typeof notifySupportMail>[2],
 ): Promise<void> {
+  const receivedAt = options?.now ?? new Date(); // 受け取った時刻（転送にかかった時間を含めない）
   const forwardTo = env.SUPPORT_MAIL_FORWARD_TO?.trim();
   if (!forwardTo) throw new Error('support_mail_forward_unconfigured');
-  await message.forward(forwardTo);
-  ctx.waitUntil(notifySupportMail(message, env, options));
+  try {
+    await message.forward(forwardTo);
+  } catch {
+    // 元の例外は宛先などを含み得るので、外へは決まった文だけを出す
+    throw new Error('support_mail_forward_failed');
+  }
+  ctx.waitUntil(notifySupportMail(message, env, { ...options, now: receivedAt }));
 }

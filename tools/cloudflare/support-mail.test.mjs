@@ -20,6 +20,8 @@ test('件名の MIME 表記（UTF-8 の B・Q）を戻す', () => {
   assert.equal(m.decodeMimeHeader('Re: =?utf-8?Q?=E6=8E=B2=E8=BC=89_?= =?utf-8?Q?=E3=81=AE=E4=BB=B6?='), 'Re: 掲載 の件');
   assert.equal(m.decodeMimeHeader('plain'), 'plain');
   assert.equal(m.decodeMimeHeader('=?x-unknown?B?AAAA?='), null);
+  assert.equal(m.decodeMimeHeader('=?UTF-8*ja?B?5pel5pys6Kqe?='), '日本語');
+  for (const bad of ['=?UTF-8?Q?=ZZ?=', '=?UTF-8?X?abc?=', '=?UTF-8?B?44GK', '=?UTF-8?B?!!!!?=']) assert.equal(m.decodeMimeHeader(bad), null, bad);
 });
 
 test('転送してから Slack に差出人・件名・受信時刻を知らせる（本文は載せない）', async () => {
@@ -40,8 +42,17 @@ test('転送先が無い・転送に失敗したときは受け付けず、Slack
   const fetchImpl = async () => { posted = true; return slackOk(); };
   await assert.rejects(m.handleSupportMail(mail('x'), { ...env, SUPPORT_MAIL_FORWARD_TO: ' ' }, { waitUntil() {} }, { fetchImpl }), /unconfigured/);
   const failing = { ...mail('x'), forward: async () => { throw new Error('rejected'); } };
-  await assert.rejects(m.handleSupportMail(failing, env, { waitUntil() {} }, { fetchImpl }), /rejected/);
+  await assert.rejects(m.handleSupportMail(failing, env, { waitUntil() {} }, { fetchImpl }), (e) => e.message === 'support_mail_forward_failed');
   assert.equal(posted, false);
+});
+
+test('受信時刻は転送の前に決める', async () => {
+  const log = [];
+  const slow = { ...mail('x'), forward: async () => { log.push('forward'); } };
+  const waits = [];
+  await m.handleSupportMail(slow, env, { waitUntil: (p) => waits.push(p) }, { fetchImpl: async (_u, init) => { log.push(JSON.parse(init.body).text); return slackOk(); }, now: new Date('2026-12-08T14:06:59Z'), wait: noWait });
+  await waits[0];
+  assert.match(log[1], /受信：2026\/12\/08 23:06/);
 });
 
 test('一時的な失敗は3回までやり直し、届かなければログに残す', async () => {
@@ -54,8 +65,16 @@ test('一時的な失敗は3回までやり直し、届かなければログに�
   assert.equal(calls, 3);
 });
 
+test('429 は Retry-After だけ待ってやり直す（上限30秒）', async () => {
+  const waits = [];
+  let calls = 0;
+  const limited = async () => { calls += 1; return calls === 1 ? new Response('', { status: 429, headers: { 'retry-after': '8' } }) : calls === 2 ? new Response('', { status: 429, headers: { 'retry-after': '999' } }) : slackOk(); };
+  assert.equal(await m.notifySupportMail(mail('x'), env, { fetchImpl: limited, now: NOW, wait: async (ms) => { waits.push(ms); } }), true);
+  assert.deepEqual(waits, [8000, 30000]);
+});
+
 test('受付を確かめられない応答は失敗にし、やり直さない', async () => {
-  for (const res of [new Response('', { status: 403 }), new Response(JSON.stringify({ ok: 'true', ts: '1.2' })), new Response(JSON.stringify({ ok: true, ts: ' ' }))]) {
+  for (const res of [new Response('', { status: 200 }), new Response('{', { status: 200 }), new Response('null', { status: 200 }), new Response(null, { status: 204 }), new Response('', { status: 403 }), new Response(JSON.stringify({ ok: 'true', ts: '1.2' })), new Response(JSON.stringify({ ok: true, ts: ' ' }))]) {
     let calls = 0;
     assert.equal(await m.notifySupportMail(mail('x'), env, { fetchImpl: async () => { calls += 1; return res; }, now: NOW, wait: noWait }), false);
     assert.equal(calls, 1);
@@ -73,5 +92,13 @@ test('件名なし・読めない件名・Slack の記号・長い件名を安�
   assert.match(m.supportMailText(mail('=?x-unknown?B?AAAA?='), NOW), /件名：（件名を読めませんでした）/);
   assert.match(m.supportMailText(mail('<!channel> a&b\tc'), NOW), /件名：&lt;!channel&gt; a&amp;b c/);
   const long = m.supportMailText(mail(`=?UTF-8?B?${Buffer.from('あ'.repeat(200)).toString('base64')}?=`), NOW).split('\n')[2];
-  assert.equal(long, `件名：${'あ'.repeat(120)}…`);
+  assert.equal(long, `件名：${'あ'.repeat(119)}…`);
+});
+
+test('手動の配信も秘密値の登録を先に確かめる（転送先の未登録で配信しない）', () => {
+  const deploy = readFileSync(new URL('./deploy-production.mjs', import.meta.url), 'utf8');
+  const main = deploy.slice(deploy.indexOf('function main()'));
+  assert.ok(main.indexOf('check-worker-secrets.mjs') > 0 && main.indexOf('check-worker-secrets.mjs') < main.indexOf("'build:vinext'"));
+  const names = JSON.parse(readFileSync(new URL('./required-worker-secrets.json', import.meta.url), 'utf8')).names;
+  assert.ok(names.includes('SUPPORT_MAIL_FORWARD_TO'));
 });

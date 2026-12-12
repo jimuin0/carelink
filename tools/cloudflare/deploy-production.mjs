@@ -1,3 +1,4 @@
+import { fileURLToPath } from 'node:url';
 // Build and deploy the production Worker.
 //
 // NEXT_PUBLIC_* values are inlined into the browser and server bundles at build
@@ -54,6 +55,8 @@ function readGithubPublicEnv() {
 
 function main() {
   if (existsSync('.dev.vars')) throw new Error('Remove .dev.vars before a production build');
+  // 手動の配信でも、GitHub Actions と同じく秘密値の登録を先に確かめる（未登録なら配信しない）
+  run('node', [fileURLToPath(new URL('./check-worker-secrets.mjs', import.meta.url))]);
   const env = process.env.CARELINK_PUBLIC_ENV_SOURCE === 'environment'
     ? publicEnvFromProcess(process.env)
     : readGithubPublicEnv();
