@@ -1161,9 +1161,11 @@
   "operator_notices": [
     "claimed_at",
     "created_at",
+    "email_sent_at",
     "key",
     "payload",
-    "sent_at"
+    "sent_at",
+    "slack_sent_at"
   ],
   "option_catalog": [
     "contact_only",

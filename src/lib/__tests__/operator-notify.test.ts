@@ -64,3 +64,16 @@ test('冪等キーをメールへ渡す（渡さなければ付けない）', as
   await notifyOperator({ title: 't', lines: [] });
   expect(mail.mock.calls.at(-1)[0]).not.toHaveProperty('idempotencyKey');
 });
+
+test('送らない経路は呼ばず、経路ごとの上限で片方が遅くてももう片方の結果を返す（ON-01）', async () => {
+  jest.useFakeTimers();
+  mail.mockImplementationOnce(() => new Promise(() => {}));
+  const p = notifyOperator({ title: 't', lines: [] }, { timeoutMs: 1000 });
+  await jest.advanceTimersByTimeAsync(1000);
+  expect(await p).toEqual({ slack: true, email: false });
+  jest.useRealTimers();
+  slack.mockClear(); mail.mockClear();
+  expect(await notifyOperator({ title: 't', lines: [] }, { slack: false, email: false })).toEqual({ slack: false, email: false });
+  expect(slack).not.toHaveBeenCalled();
+  expect(mail).not.toHaveBeenCalled();
+});

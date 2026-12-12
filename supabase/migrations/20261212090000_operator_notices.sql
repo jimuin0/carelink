@@ -16,6 +16,10 @@ CREATE TABLE public.operator_notices (
   payload jsonb NOT NULL CHECK (jsonb_typeof(payload) = 'object'),
   created_at timestamptz NOT NULL DEFAULT now(),
   claimed_at timestamptz,
+  -- 経路ごとに届いた時刻を持つ（片方だけ届いたときに、届いた方を送り直さない・Codex 指摘 ON-01）
+  slack_sent_at timestamptz,
+  email_sent_at timestamptz,
+  -- 両方に届いた時刻（送信待ちから外す）
   sent_at timestamptz
 );
 CREATE INDEX operator_notices_unsent_idx ON public.operator_notices (created_at) WHERE sent_at IS NULL;
@@ -26,11 +30,13 @@ REVOKE ALL ON TABLE public.operator_notices FROM PUBLIC, anon, authenticated, se
 GRANT SELECT, INSERT, UPDATE ON TABLE public.operator_notices TO service_role;
 
 -- 送信待ちを取り出す。まだ送ろうとしていないもの → 送ろうとしたのが古いもの、の順に、
--- ほかの回が掴んでいない行だけを1文で「送信中」にして返す（同時に動いても同じ行を2回返さない。
+-- ほかの回が掴んでいない行だけを1文で「送信中」にして返す（同時に動いても同じ行を2回返さない）。
 -- p_keys を渡せばその出来事だけを取り出す（PAY.JP の受信直後の送信用）。
--- 1行ずつ印を付ける作りでは、印を付けられない行が後ろを塞いだ・Codex 指摘 ON-12）。
+-- 取り出す条件：Slack に未着（7日以内）、又はメールに未着で作成から23時間以内（メールの重複を防ぐ鍵は
+-- 24時間で切れるので、それより後は送り直さない・Codex 指摘 ON-01）。
+-- 送信中の印は5分で切れる。印を付けた応答が届かなかった行も、次の回（30分後）には必ず取り出せる（ON-12）。
 CREATE FUNCTION public.claim_operator_notices(p_now timestamptz, p_limit integer, p_keys text[] DEFAULT NULL)
-RETURNS TABLE (key text, payload jsonb)
+RETURNS TABLE (key text, payload jsonb, slack_sent boolean, email_sent boolean)
 LANGUAGE sql
 SECURITY INVOKER
 SET search_path = ''
@@ -41,12 +47,13 @@ AS $$
      SELECT c.key FROM public.operator_notices c
       WHERE c.sent_at IS NULL
         AND c.created_at >= p_now - interval '7 days'
-        AND (c.claimed_at IS NULL OR c.claimed_at < p_now - interval '10 minutes')
+        AND (c.slack_sent_at IS NULL OR (c.email_sent_at IS NULL AND c.created_at >= p_now - interval '23 hours'))
+        AND (c.claimed_at IS NULL OR c.claimed_at < p_now - interval '5 minutes')
         AND (p_keys IS NULL OR c.key = ANY (p_keys))
       ORDER BY c.claimed_at ASC NULLS FIRST, c.created_at ASC
       LIMIT least(greatest(p_limit, 1), 100)
       FOR UPDATE SKIP LOCKED)
-  RETURNING n.key, n.payload;
+  RETURNING n.key, n.payload, n.slack_sent_at IS NOT NULL, n.email_sent_at IS NOT NULL;
 $$;
 REVOKE ALL ON FUNCTION public.claim_operator_notices(timestamptz, integer, text[]) FROM PUBLIC, anon, authenticated;
 GRANT EXECUTE ON FUNCTION public.claim_operator_notices(timestamptz, integer, text[]) TO service_role;
@@ -77,7 +84,7 @@ DECLARE
   v_total integer;
 BEGIN
   -- 種類ごとに別の呼び出し＝別のトランザクションにして、1つの失敗でほかが巻き戻らないようにする（Codex 指摘 ON-02・22）
-  IF p_kind NOT IN ('submitted', 'listing', 'moderation') THEN
+  IF p_kind IS NULL OR p_kind NOT IN ('submitted', 'listing', 'moderation') THEN
     RAISE EXCEPTION 'unknown kind %', p_kind USING ERRCODE = '22023';
   END IF;
   IF p_kind = 'submitted' THEN
@@ -137,22 +144,29 @@ BEGIN
       FROM (SELECT * FROM stale UNION ALL SELECT * FROM changed UNION ALL SELECT * FROM mismatched) s
   ), ranked AS (
     SELECT sh.facility_id, sh.reason, f.name,
-           row_number() OVER (ORDER BY sh.reason, f.name NULLS LAST, sh.facility_id) AS n
+           row_number() OVER (PARTITION BY sh.reason ORDER BY f.name NULLS LAST, sh.facility_id) AS n,
+           count(*) OVER (PARTITION BY sh.reason) AS reason_total
       FROM shops sh LEFT JOIN public.facility_profiles f ON f.id = sh.facility_id
   )
+  -- 理由ごとに5件まで出し、残りは理由ごとに「ほか N件」を付ける（多い理由が少ない理由を隠さない・Codex 指摘 ON-07）
   SELECT count(*)::integer,
-         coalesce(jsonb_agg(jsonb_build_object(
-           'label', CASE r.reason WHEN 'changed' THEN '承認後に店舗情報が変更'
-                                 WHEN 'mismatch' THEN '保存された書類が登録内容と違う' ELSE '書類の確認待ち（24時間以上）' END,
-           'value', coalesce(left(nullif(btrim(r.name), ''), 40), CASE WHEN r.name IS NULL THEN '（店舗が見つかりません）' ELSE '（店舗名なし）' END)
-                    || '（店舗ID ' || r.facility_id || '）') ORDER BY r.n) FILTER (WHERE r.n <= 10), '[]'::jsonb)
+         coalesce(jsonb_agg(x.line ORDER BY x.reason, x.n) FILTER (WHERE x.line IS NOT NULL), '[]'::jsonb)
     INTO v_shop_count, v_shops
-    FROM ranked r;
+    FROM (
+      SELECT r.reason, r.n,
+             CASE WHEN r.n <= 5 THEN jsonb_build_object(
+               'label', CASE r.reason WHEN 'changed' THEN '承認後に店舗情報が変更'
+                                     WHEN 'mismatch' THEN '保存された書類が登録内容と違う' ELSE '書類の確認待ち（24時間以上）' END,
+               'value', coalesce(left(nullif(btrim(r.name), ''), 40), CASE WHEN r.name IS NULL THEN '（店舗が見つかりません）' ELSE '（店舗名なし）' END)
+                        || '（店舗ID ' || r.facility_id || '）')
+             WHEN r.n = 6 THEN jsonb_build_object(
+               'label', CASE r.reason WHEN 'changed' THEN '承認後に店舗情報が変更' WHEN 'mismatch' THEN '保存された書類が登録内容と違う'
+                                     ELSE '書類の確認待ち（24時間以上）' END,
+               'value', 'ほか' || (r.reason_total - 5) || '件')
+             END AS line
+        FROM ranked r) x;
 
   IF v_shop_count > 0 THEN
-    IF v_shop_count > 10 THEN
-      v_shops := v_shops || jsonb_build_array(jsonb_build_object('label', 'ほか', 'value', (v_shop_count - 10) || '件'));
-    END IF;
     INSERT INTO public.operator_notices (key, payload)
     VALUES ('daily:listing-evidence:' || v_day, jsonb_build_object(
       'title', '店舗確認の書類で対応が必要なものが' || v_shop_count || '件あります',

@@ -4634,22 +4634,28 @@ export type Database = {
           claimed_at: string | null
           created_at: string
           key: string
+          email_sent_at: string | null
           payload: Json
           sent_at: string | null
+          slack_sent_at: string | null
         }
         Insert: {
           claimed_at?: string | null
           created_at?: string
           key: string
+          email_sent_at?: string | null
           payload: Json
           sent_at?: string | null
+          slack_sent_at?: string | null
         }
         Update: {
           claimed_at?: string | null
           created_at?: string
           key?: string
+          email_sent_at?: string | null
           payload?: Json
           sent_at?: string | null
+          slack_sent_at?: string | null
         }
         Relationships: []
       }
@@ -8094,7 +8100,7 @@ export type Database = {
       }
       claim_operator_notices: {
         Args: { p_keys?: string[]; p_limit: number; p_now: string }
-        Returns: { key: string; payload: Json }[]
+        Returns: { email_sent: boolean; key: string; payload: Json; slack_sent: boolean }[]
       }
       enqueue_operator_reports: {
         Args: { p_kind: string; p_now: string }

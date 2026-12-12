@@ -1,4 +1,5 @@
 import { sendOperatorNotification } from '@/lib/email';
+import { withDeadline } from '@/lib/deadline';
 import { actionsBlock, headerBlock, linkButtonElement, plainTextBlock, postToSlack } from '@/lib/slack';
 
 /**
@@ -28,7 +29,18 @@ function baseUrl(): string {
   return (process.env.NEXT_PUBLIC_BASE_URL || 'https://carelink-jp.com').replace(/\/+$/, '');
 }
 
-export async function notifyOperator(notice: OperatorNotice, options: { idempotencyKey?: string } = {}): Promise<{ slack: boolean; email: boolean }> {
+export type NotifyOptions = {
+  /** メールの重複を防ぐ鍵（Resend が24時間、同じ鍵の送信を1通にまとめる） */
+  idempotencyKey?: string;
+  /** false の経路は送らない（既に届いた経路を送り直さない・Codex 指摘 ON-01） */
+  slack?: boolean;
+  email?: boolean;
+  /** 経路ごとの上限時間。片方が遅くても、もう片方の結果は失わない（ON-01） */
+  timeoutMs?: number;
+};
+
+export async function notifyOperator(notice: OperatorNotice, options: NotifyOptions = {}): Promise<{ slack: boolean; email: boolean }> {
+  const limit = <T,>(p: Promise<T>, label: string) => (options.timeoutMs === undefined ? p : withDeadline(p, Math.max(1, options.timeoutMs), label));
   const url = notice.adminPath ? `${baseUrl()}${notice.adminPath}` : null;
   const lines = [...notice.lines, ...(notice.whereToCheck ? [{ label: '確認する場所', value: notice.whereToCheck }] : [])];
   // 見出し・項目とも plain_text で送る（利用者が入れた値を Slack の書式として解釈させない・Codex 指摘 ON-08）
@@ -40,13 +52,13 @@ export async function notifyOperator(notice: OperatorNotice, options: { idempote
   const [slack, email] = await Promise.all([
     // text（通知の要約）も書式として解釈されるので、決まった文言だけにする
     // Slack が受け付けた印（ok が真偽値の true で、投稿の ts がある）が無ければ届いていない扱い（Codex 指摘 ON-15）
-    postToSlack({ text: '運営の対応が必要な出来事があります', blocks })
+    options.slack === false ? Promise.resolve(false) : limit(postToSlack({ text: '運営の対応が必要な出来事があります', blocks }), 'slack')
       .then((result) => result.ok === true && typeof result.ts === 'string' && SLACK_TS.test(result.ts), () => false),
-    sendOperatorNotification({
+    options.email === false ? Promise.resolve(false) : limit(sendOperatorNotification({
       subject: `【CareLink 運営】${notice.title}`,
       lines: [...lines, ...(url ? [{ label: '管理画面', value: url }] : [])],
       ...(options.idempotencyKey ? { idempotencyKey: options.idempotencyKey } : {}),
-    }).then((ok) => ok === true, () => false),
+    }), 'email').then((ok) => ok === true, () => false),
   ]);
   return { slack, email };
 }
