@@ -124,14 +124,25 @@ jobs:
               f"> health HTTP: `{status_code}` / status: `{status}`\n"
               f"```{body}```"
           )
-          req = urllib.request.Request(
-              'https://slack.com/api/chat.postMessage',
-              data=json.dumps({'channel': channel, 'text': text}).encode('utf-8'),
-              headers={'Authorization': f'Bearer {token}', 'Content-Type': 'application/json; charset=utf-8'},
-          )
+          # 通知専用チャンネル（C0A8QP9QA9F）ではプロジェクトの親投稿のスレッドへ入れる（2026-12-13 本人決定。
+          # 規則は tools/cloudflare/slack-thread.mjs と同じ。親投稿が見つからなければ 1 回だけ直下へ送り直す）。
+          thread_ts = (os.environ.get('SLACK_THREAD_TS') or ('1797150589.437229' if channel == 'C0A8QP9QA9F' else '')).strip()
+          def post(ts):
+              payload = {'channel': channel, 'text': text}
+              if ts:
+                  payload['thread_ts'] = ts
+              req = urllib.request.Request(
+                  'https://slack.com/api/chat.postMessage',
+                  data=json.dumps(payload).encode('utf-8'),
+                  headers={'Authorization': f'Bearer {token}', 'Content-Type': 'application/json; charset=utf-8'},
+              )
+              with urllib.request.urlopen(req, timeout=10) as res:
+                  return json.loads(res.read().decode('utf-8') or '{}')
           try:
-              urllib.request.urlopen(req, timeout=10)
-              print(f"{emoji} Slack notified")
+              result = post(thread_ts)
+              if thread_ts and result.get('error') in ('thread_not_found', 'invalid_thread_ts'):
+                  result = post('')
+              print(f"{emoji} Slack notified" if result.get('ok') else f"⚠️ Slack post failed: {result.get('error')}")
           except Exception as e:
               print(f"⚠️ Slack post failed: {e}")
           PY

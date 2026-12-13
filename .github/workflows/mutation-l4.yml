@@ -121,18 +121,25 @@ jobs:
               raise SystemExit(1)
           run_url = os.environ['RUN_URL']
           text = f"🔴 *L4 ミューテーションテスト失敗*\n> どこかのモジュールで Survived>0 または Timeout>0（取りこぼし/時間切れマスク）。\n> Run: {run_url}"
-          req = urllib.request.Request(
-              'https://slack.com/api/chat.postMessage',
-              data=json.dumps({'channel': channel, 'text': text}).encode('utf-8'),
-              headers={
-                  'Authorization': f'Bearer {token}',
-                  'Content-Type': 'application/json; charset=utf-8',
-              },
-          )
+          # 通知専用チャンネル（C0A8QP9QA9F）ではプロジェクトの親投稿のスレッドへ入れる（2026-12-13 本人決定。
+          # 規則は tools/cloudflare/slack-thread.mjs と同じ。親投稿が見つからなければ 1 回だけ直下へ送り直す）。
+          thread_ts = (os.environ.get('SLACK_THREAD_TS') or ('1797150589.437229' if channel == 'C0A8QP9QA9F' else '')).strip()
+          def post(ts):
+              payload = {'channel': channel, 'text': text}
+              if ts:
+                  payload['thread_ts'] = ts
+              req = urllib.request.Request(
+                  'https://slack.com/api/chat.postMessage',
+                  data=json.dumps(payload).encode('utf-8'),
+                  headers={'Authorization': f'Bearer {token}', 'Content-Type': 'application/json; charset=utf-8'},
+              )
+              with urllib.request.urlopen(req, timeout=10) as res:
+                  return json.loads(res.read().decode('utf-8') or '{}')
           # chat.postMessage は失敗しても HTTP 200 + {"ok": false} を返すため、本文の ok を見る
           try:
-              with urllib.request.urlopen(req, timeout=10) as res:
-                  body = json.loads(res.read().decode('utf-8'))
+              body = post(thread_ts)
+              if thread_ts and body.get('error') in ('thread_not_found', 'invalid_thread_ts'):
+                  body = post('')
           except Exception as e:
               print(f"::error::Slack post failed: {e}")
               raise SystemExit(1)
