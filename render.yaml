@@ -73,7 +73,6 @@ services:
     buildFilter:
       paths:
         - scripts/**
-        - tools/cloudflare/slack-thread.mjs
         - src/lib/cron-jobs.data.json
         - src/lib/cron-dispatch.mjs
         - src/lib/render-cron.mjs

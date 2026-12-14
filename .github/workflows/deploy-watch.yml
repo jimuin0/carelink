@@ -75,7 +75,6 @@ jobs:
         env:
           SLACK_BOT_TOKEN: ${{ secrets.SLACK_BOT_TOKEN }}
           SLACK_DEFAULT_CHANNEL: ${{ secrets.SLACK_DEFAULT_CHANNEL }}
-          SLACK_THREAD_TS: ${{ vars.SLACK_THREAD_TS }}
           DEPLOY_SHA: ${{ github.event.deployment.sha }}
         run: |
           # /api/health を複数回リトライして判定する（発症前予防）。
@@ -110,7 +109,7 @@ jobs:
           fi
 
           python3 <<'PY'
-          import json, os, re, urllib.request
+          import json, os, urllib.request
           token = os.environ['SLACK_BOT_TOKEN']
           channel = os.environ['SLACK_DEFAULT_CHANNEL']
           sha = os.environ['DEPLOY_SHA'][:7]
@@ -125,27 +124,14 @@ jobs:
               f"> health HTTP: `{status_code}` / status: `{status}`\n"
               f"```{body}```"
           )
-          # 通知専用チャンネル（C0A8QP9QA9F）ではプロジェクトの親投稿のスレッドへ入れる（2026-12-13 本人決定。
-          # 規則は tools/cloudflare/slack-thread.mjs と同じ。親投稿が見つからなければ 1 回だけ直下へ送り直す）。
-          # GitHub の Variables は空にできず未設定と区別できないので、空は未設定（既定の親投稿）として扱う。不正な形は直下へ送る。
-          _raw_ts = (os.environ.get('SLACK_THREAD_TS') or ('1797150589.437229' if channel == 'C0A8QP9QA9F' else '')).strip()
-          thread_ts = _raw_ts if re.fullmatch(r'[0-9]{1,16}\.[0-9]{6}', _raw_ts) else ''
-          def post(ts):
-              payload = {'channel': channel, 'text': text}
-              if ts:
-                  payload['thread_ts'] = ts
-              req = urllib.request.Request(
-                  'https://slack.com/api/chat.postMessage',
-                  data=json.dumps(payload).encode('utf-8'),
-                  headers={'Authorization': f'Bearer {token}', 'Content-Type': 'application/json; charset=utf-8'},
-              )
-              with urllib.request.urlopen(req, timeout=10) as res:
-                  return json.loads(res.read().decode('utf-8') or '{}')
+          req = urllib.request.Request(
+              'https://slack.com/api/chat.postMessage',
+              data=json.dumps({'channel': channel, 'text': text}).encode('utf-8'),
+              headers={'Authorization': f'Bearer {token}', 'Content-Type': 'application/json; charset=utf-8'},
+          )
           try:
-              result = post(thread_ts)
-              if thread_ts and result.get('error') in ('thread_not_found', 'invalid_thread_ts'):
-                  result = post('')
-              print(f"{emoji} Slack notified" if result.get('ok') else f"⚠️ Slack post failed: {re.sub(r'[^a-z_]', '', str(result.get('error')))[:64]}")
+              urllib.request.urlopen(req, timeout=10)
+              print(f"{emoji} Slack notified")
           except Exception as e:
               print(f"⚠️ Slack post failed: {e}")
           PY
