@@ -26,7 +26,7 @@
 - `tools/cloudflare/slack-thread.mjs`：同じ規則の Node 用（Render 監視・配信ワークフロー用）。`render.yaml` の carelink-health-check の buildFilter に追加。
 - `docs/handoff/environment-names.json`：任意の `SLACK_THREAD_TS` を追加（秘密値ではない）。
 
-必須の試験：`npx jest src/lib/__tests__/slack.test.ts src/lib/__tests__/salon-outbox-delivery.test.ts src/__tests__/handoff-env-inventory.test.ts --coverage=false && node --test tools/cloudflare/slack-thread.test.mjs`
+必須の試験：`npx jest src/lib/__tests__/slack.test.ts src/lib/__tests__/salon-outbox-delivery.test.ts src/__tests__/handoff-env-inventory.test.ts --coverage=false && node --test tools/cloudflare/slack-thread.test.mjs && python3 -I scripts/check-workflow-slack-thread.py .github/workflows/deploy-watch.yml && python3 -I scripts/check-workflow-slack-thread.py .github/workflows/mutation-l4.yml`
 
 ## 検査結果
 ローカル（2026-12-13、このブランチ、worktree の npm ci）：
@@ -41,3 +41,153 @@
 ## 本番反映と Secret
 - マージ後、main の CI 成功で deploy-cloudflare.yml が Workers に自動配信。Render の carelink-health-check は scripts/** の変更で自動再デプロイ。
 - 新しい Secret は不要（既存の `SLACK_BOT_TOKEN`・`SLACK_DEFAULT_CHANNEL` を使う）。`SLACK_DEFAULT_CHANNEL` が C0A8QP9QA9F 以外ならスレッドには入らない（入れるなら変数 `SLACK_THREAD_TS` を本人が設定）。
+
+## Claude経由のCodex判定（2026-12-14T10:21:06+09:00・a6fa47b1c2d7）
+
+- 判定（codex-review の台帳）: 保留
+- 検査の種類・モデル・深さ: 最終（refs/remotes/origin/main の先端 66700930f77d5b58026f936df3513c104d2d0015 から）・gpt-6.2-sol・high
+- 対象SHA: `a6fa47b1c2d783bf3eddc074eeb454e55edcadc0`
+- 保留の理由: 最終検査の試験に失敗があるのに合格と書かれている
+
+Codex の最終出力（全文）:
+
+````text
+{
+  "verdict": "pass",
+  "target_sha": "a6fa47b1c2d783bf3eddc074eeb454e55edcadc0",
+  "summary": "指定の必須試験が合格し、全921スイート・19,854件で分岐カバレッジ100%を確認しました。過去の環境変数の記載漏れ2件も解消済みです。追加試験でGitHub Actionsの設定とログ出力に指摘がありました。指定の判定基準に該当する重大度 high・critical の指摘はありません。",
+  "scope": "比較元 66700930f77d5b58026f936df3513c104d2d0015 が対象の祖先であることを確認し、全15ファイルの差分と通知経路を検査しました。要対応通知の直下投稿、既存の障害スレッド集約、通知文面の個人情報保護、親スレッドが無効な場合の1回限りの再送を確認しました。必須コマンド、lint・型検査、全件カバレッジ、Cloudflare 50件とCI補助試験44件、埋め込みPythonとNodeの通知入口の模擬試験、差分の秘密情報検査を実施しました。ローカル待受けとmacOSの一時ファイル作成先に起因した初回の失敗は、ループバックと作業フォルダ内の一時ファイルに限定した再実行で解消しました。E2Eとステージング契約試験は今回の必須試験の対象外です。Slack送信はすべて模擬で、検査前後のHEADと追跡ファイルは一致しました。",
+  "findings": [
+    {
+      "id": "SLACK-01",
+      "kind": "設定反映",
+      "severity": "medium",
+      "detail": "deploy-watch.yml、mutation-l4.yml、deploy-cloudflare.yml の通知ジョブは SLACK_THREAD_TS を実行環境へ渡さないため、GitHub Actionsで親投稿の上書きや直下指定が反映されません。さらに deploy-watch.yml:129 と mutation-l4.yml:126 のPythonに値を直接渡した模擬試験でも、空文字は既定スレッドに入り、不正な文字列は thread_ts として送信リクエストに含まれました。いずれもチャンネル自体は変わりません。"
+    },
+    {
+      "id": "SLACK-02",
+      "kind": "ログ出力",
+      "severity": "low",
+      "detail": "deploy-watch.yml:145 が Slack の失敗応答の error をそのままジョブログへ出します。想定外の文字列を含む模擬HTTP 200応答で、その文字列がログに転記されることを確認しました。"
+    }
+  ],
+  "tests": [
+    {
+      "command": "npx jest src/lib/__tests__/slack.test.ts src/lib/__tests__/salon-outbox-delivery.test.ts src/__tests__/handoff-env-inventory.test.ts --coverage=false && node --test tools/cloudflare/slack-thread.test.mjs",
+      "result": "pass",
+      "sha": "a6fa47b1c2d783bf3eddc074eeb454e55edcadc0"
+    },
+    {
+      "command": "npm run lint",
+      "result": "pass",
+      "sha": "a6fa47b1c2d783bf3eddc074eeb454e55edcadc0"
+    },
+    {
+      "command": "npm run lint:debt",
+      "result": "pass",
+      "sha": "a6fa47b1c2d783bf3eddc074eeb454e55edcadc0"
+    },
+    {
+      "command": "npx tsc --noEmit",
+      "result": "pass",
+      "sha": "a6fa47b1c2d783bf3eddc074eeb454e55edcadc0"
+    },
+    {
+      "command": "sh .codex-review/offline-run npm run test:coverage:ci -- --maxWorkers=4",
+      "result": "fail",
+      "sha": "a6fa47b1c2d783bf3eddc074eeb454e55edcadc0"
+    },
+    {
+      "command": "/usr/bin/sandbox-exec -D \"REVIEW_ROOT=$(pwd -P)\" -f .codex-review/loopback-only.sb /bin/sh .codex-review/offline-run npm run test:coverage:ci -- --maxWorkers=4",
+      "result": "fail",
+      "sha": "a6fa47b1c2d783bf3eddc074eeb454e55edcadc0"
+    },
+    {
+      "command": "PATH=\"$PWD/.codex-review/review-bin:$PATH\" /usr/bin/sandbox-exec -D \"REVIEW_ROOT=$(pwd -P)\" -f .codex-review/loopback-only.sb /bin/sh .codex-review/offline-run npm run test:coverage:ci -- --maxWorkers=4",
+      "result": "pass",
+      "sha": "a6fa47b1c2d783bf3eddc074eeb454e55edcadc0"
+    },
+    {
+      "command": "node -e 'const {total}=require(\"./coverage/coverage-summary.json\"); console.log(JSON.stringify({ lines:total.lines, branches:total.branches })); if(total.lines.pct<80||total.branches.pct!==100||total.branches.covered!==total.branches.total)process.exitCode=1'",
+      "result": "pass",
+      "sha": "a6fa47b1c2d783bf3eddc074eeb454e55edcadc0"
+    },
+    {
+      "command": "sh .codex-review/offline-run /bin/sh -c 'node --test tools/cloudflare/*.test.mjs'",
+      "result": "fail",
+      "sha": "a6fa47b1c2d783bf3eddc074eeb454e55edcadc0"
+    },
+    {
+      "command": "node --test tools/cloudflare/*.test.mjs",
+      "result": "pass",
+      "sha": "a6fa47b1c2d783bf3eddc074eeb454e55edcadc0"
+    },
+    {
+      "command": "sh .codex-review/offline-run /bin/sh -c 'node --test scripts/warm-runtime-compile-cache.test.mjs scripts/prune-vcr-images.test.mjs scripts/runtime-cpu-sampler.test.cjs scripts/static-asset-cdn-cache.test.cjs scripts/deepmerge-security.test.cjs'",
+      "result": "fail",
+      "sha": "a6fa47b1c2d783bf3eddc074eeb454e55edcadc0"
+    },
+    {
+      "command": "node --test scripts/warm-runtime-compile-cache.test.mjs scripts/prune-vcr-images.test.mjs scripts/runtime-cpu-sampler.test.cjs scripts/static-asset-cdn-cache.test.cjs scripts/deepmerge-security.test.cjs",
+      "result": "pass",
+      "sha": "a6fa47b1c2d783bf3eddc074eeb454e55edcadc0"
+    },
+    {
+      "command": "node --test scripts/build-runtime-config-base.test.mjs",
+      "result": "pass",
+      "sha": "a6fa47b1c2d783bf3eddc074eeb454e55edcadc0"
+    },
+    {
+      "command": "node --test scripts/export-admin-schedules.test.mjs",
+      "result": "pass",
+      "sha": "a6fa47b1c2d783bf3eddc074eeb454e55edcadc0"
+    },
+    {
+      "command": "node scripts/export-admin-schedules.mjs --check",
+      "result": "pass",
+      "sha": "a6fa47b1c2d783bf3eddc074eeb454e55edcadc0"
+    },
+    {
+      "command": "node --test scripts/local-seed-target.test.mjs",
+      "result": "pass",
+      "sha": "a6fa47b1c2d783bf3eddc074eeb454e55edcadc0"
+    },
+    {
+      "command": "python3 -B .codex-review/check-workflow-slack.py WorkflowHappyAndRetry",
+      "result": "pass",
+      "sha": "a6fa47b1c2d783bf3eddc074eeb454e55edcadc0"
+    },
+    {
+      "command": "python3 -B .codex-review/check-workflow-slack.py WorkflowConfiguration",
+      "result": "fail",
+      "sha": "a6fa47b1c2d783bf3eddc074eeb454e55edcadc0"
+    },
+    {
+      "command": "python3 -B .codex-review/check-workflow-slack.py WorkflowResponseLogging",
+      "result": "fail",
+      "sha": "a6fa47b1c2d783bf3eddc074eeb454e55edcadc0"
+    },
+    {
+      "command": "node --test .codex-review/check-slack-entrypoints.test.mjs",
+      "result": "pass",
+      "sha": "a6fa47b1c2d783bf3eddc074eeb454e55edcadc0"
+    },
+    {
+      "command": "gitleaks git --redact=100 --log-opts='66700930f77d5b58026f936df3513c104d2d0015..a6fa47b1c2d783bf3eddc074eeb454e55edcadc0' .",
+      "result": "pass",
+      "sha": "a6fa47b1c2d783bf3eddc074eeb454e55edcadc0"
+    },
+    {
+      "command": "git diff --check 66700930f77d5b58026f936df3513c104d2d0015 a6fa47b1c2d783bf3eddc074eeb454e55edcadc0",
+      "result": "pass",
+      "sha": "a6fa47b1c2d783bf3eddc074eeb454e55edcadc0"
+    }
+  ]
+}
+````
+
+## 2回目の検査に向けた修正（2026-12-14）
+- 1回目の判定は Codex の本文が合格（high 以上なし）だが、Codex が追加した試験に fail の記録が残り台帳が保留にした。fail の内訳：offline-run 版（通信を切った環境だけの失敗。同じ試験は通常実行で pass）と、SLACK-01・02 を示す追加試験。
+- SLACK-01：deploy-watch・mutation-l4 に `SLACK_THREAD_TS: ${{ vars.SLACK_THREAD_TS }}` を渡し、数字.数字 の形以外は直下へ送る。Variables は空にできないので、空は未設定（既定の親投稿）として扱う。deploy-cloudflare は空のまま渡すと Node 側で直下指定になるため、値があるときだけ GITHUB_ENV で渡す。
+- SLACK-02：Slack の失敗応答の error は英小文字と _ だけ、64文字までに削ってからログへ出す。
+- 試験：scripts/check-workflow-slack-thread.py（既定・空・上書き・不正値・ログ無害化・親投稿なしの送り直し）を必須の試験に加えた。
