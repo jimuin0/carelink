@@ -113,6 +113,8 @@ test.each([
   expect(payload).not.toContain(row.email);
   expect(payload).toContain('&lt;script&gt;synthetic&lt;/script&gt;');
   expect(postToSlack).toHaveBeenCalledWith(expect.objectContaining({ unfurl_links: false, unfurl_media: false }));
+  // 受付は本人の確認が要るのでチャンネル直下のまま（親投稿のスレッドへ入れない）。
+  expect(postToSlack).toHaveBeenCalledWith(expect.objectContaining({ projectThread: false }));
 });
 test.each([
   [{ data: { id: 'synthetic-message' }, error: null }, 'delivered'],
@@ -201,13 +203,15 @@ test.each([
   const [message] = (postToSlack as jest.Mock).mock.calls[0];
   expect(message.text).toContain('承認メールを申込者へ送信しました');
   expect(message.text).not.toContain(row.email);
-  expect(message).toMatchObject({ unfurl_links: false, unfurl_media: false });
+  expect(message).toMatchObject({ unfurl_links: false, unfurl_media: false, projectThread: true });
 });
 test('approval_sent posts the sent report with the escaped shop name', async () => {
   const deliver = await prepareSalonOutboxDelivery(db, approvalSent, resend);
   await expect(deliver()).resolves.toBe('delivered');
   const [message] = (postToSlack as jest.Mock).mock.calls[0];
   expect(message.text).toBe(`CareLink 掲載申込の承認メールを申込者へ送信しました\n店舗名：&lt;script&gt;synthetic&lt;/script&gt;\n確認先：${SITE_URL}/admin/registrations`);
+  // 送信済みのお知らせは対応不要なので、プロジェクトの親投稿のスレッドへ入れる。
+  expect(message.projectThread).toBe(true);
   expect(message.text).not.toContain(row.email);
   expect(send).not.toHaveBeenCalled();
 });
