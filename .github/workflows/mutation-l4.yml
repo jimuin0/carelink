@@ -126,7 +126,7 @@ jobs:
           # 規則は tools/cloudflare/slack-thread.mjs と同じ。親投稿が見つからなければ 1 回だけ直下へ送り直す）。
           # GitHub の Variables は空にできず未設定と区別できないので、空は未設定（既定の親投稿）として扱う。不正な形は直下へ送る。
           _raw_ts = (os.environ.get('SLACK_THREAD_TS') or ('1797150589.437229' if channel == 'C0A8QP9QA9F' else '')).strip()
-          thread_ts = _raw_ts if re.fullmatch(r'[0-9]+\.[0-9]+', _raw_ts) else ''
+          thread_ts = _raw_ts if re.fullmatch(r'[0-9]{1,16}\.[0-9]{6}', _raw_ts) else ''
           def post(ts):
               payload = {'channel': channel, 'text': text}
               if ts:

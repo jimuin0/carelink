@@ -26,7 +26,7 @@
 - `tools/cloudflare/slack-thread.mjs`：同じ規則の Node 用（Render 監視・配信ワークフロー用）。`render.yaml` の carelink-health-check の buildFilter に追加。
 - `docs/handoff/environment-names.json`：任意の `SLACK_THREAD_TS` を追加（秘密値ではない）。
 
-必須の試験：`npx jest src/lib/__tests__/slack.test.ts src/lib/__tests__/salon-outbox-delivery.test.ts src/__tests__/handoff-env-inventory.test.ts --coverage=false && node --test tools/cloudflare/slack-thread.test.mjs && python3 -I scripts/check-workflow-slack-thread.py .github/workflows/deploy-watch.yml && python3 -I scripts/check-workflow-slack-thread.py .github/workflows/mutation-l4.yml`
+必須の試験：`npx jest src/lib/__tests__/slack.test.ts src/lib/__tests__/salon-outbox-delivery.test.ts src/__tests__/handoff-env-inventory.test.ts --coverage=false && node --test tools/cloudflare/slack-thread.test.mjs && python3 -I scripts/check-workflow-slack-thread.py .github/workflows/deploy-watch.yml && python3 -I scripts/check-workflow-slack-thread.py .github/workflows/mutation-l4.yml && bash scripts/check-cloudflare-thread-env.sh .github/workflows/deploy-cloudflare.yml`
 
 ## 検査結果
 ローカル（2026-12-13、このブランチ、worktree の npm ci）：
@@ -191,3 +191,164 @@ Codex の最終出力（全文）:
 - SLACK-01：deploy-watch・mutation-l4 に `SLACK_THREAD_TS: ${{ vars.SLACK_THREAD_TS }}` を渡し、数字.数字 の形以外は直下へ送る。Variables は空にできないので、空は未設定（既定の親投稿）として扱う。deploy-cloudflare は空のまま渡すと Node 側で直下指定になるため、値があるときだけ GITHUB_ENV で渡す。
 - SLACK-02：Slack の失敗応答の error は英小文字と _ だけ、64文字までに削ってからログへ出す。
 - 試験：scripts/check-workflow-slack-thread.py（既定・空・上書き・不正値・ログ無害化・親投稿なしの送り直し）を必須の試験に加えた。
+
+## Claude経由のCodex判定（2026-12-14T22:06:37+09:00・560c6062629c）
+
+- 判定（codex-review の台帳）: 不合格
+- 検査の種類・モデル・深さ: 最終（refs/remotes/origin/main の先端 66700930f77d5b58026f936df3513c104d2d0015 から）・gpt-6.2-sol・medium
+- 対象SHA: `560c6062629ce70f12c7e32e2f29e4c748acd65b`
+
+Codex の最終出力（全文）:
+
+````text
+{
+  "verdict": "fail",
+  "target_sha": "560c6062629ce70f12c7e32e2f29e4c748acd65b",
+  "summary": "必須試験はすべて通過し、全921スイート・19,854件で分岐カバレッジ100%を確認しました。前回のログ出力の指摘は解消しました。設定反映の修正により、複数行の入力が本番配信ジョブの環境変数を上書きし得ることを確認したため、不合格です。",
+  "scope": "比較元66700930f77d5b58026f936df3513c104d2d0015からの全17ファイルと、前回a6fa47b1c2d783bf3eddc074eeb454e55edcadc0からの6ファイルの差分を確認しました。通知の振り分け、直下への1回限りの再送、既存の障害スレッド集約、通知文面の個人情報保護、前回指摘の設定反映とログ出力を再検査しました。依存関係はオフラインキャッシュから復元しました。初回の補助試験と全件試験で生じた依存関係・ローカル待受け・macOSの一時ファイル作成先の問題は、依存復元後に、必要に応じてループバック通信と作業フォルダ内への書込みに限定して再実行し、解消を確認しました。E2Eとステージング契約試験は受け渡し記録上の必須範囲外です。Slackと監視先の応答は模擬し、検査前後でHEADと追跡ファイルが一致しました。",
+  "findings": [
+    {
+      "id": "SLACK-01",
+      "kind": "設定反映",
+      "severity": "high",
+      "detail": ".github/workflows/deploy-cloudflare.yml:48 は SLACK_THREAD_TS_VAR の値を検証せず GITHUB_ENV に追記します。タイムスタンプに続いて別の設定行を含む複数行の値を渡すと、無害な模擬値でも2件目が独立した環境変数として書き込まれることを確認しました。通知ヘルパーがタイムスタンプを検証する時点では既に後続ステップの環境へ取り込まれており、想定外の入力で本番配信ジョブの設定が上書きされ得ます。3ワークフローへの変数の受け渡しと、Python版の既定値・上書き・形式外の値の処理は確認済みです。"
+    },
+    {
+      "id": "SLACK-03",
+      "kind": "入力検証",
+      "severity": "medium",
+      "detail": ".github/workflows/deploy-watch.yml:132 と .github/workflows/mutation-l4.yml:129 は小数部が1桁の値も thread_ts として送ります。必須のPython試験もこの挙動を確認しています。同じ値をNode版とアプリ版に渡すと、6桁を要求するため直下になります。同じ設定値で通知先のスレッド指定が実行経路によって異なります。"
+    },
+    {
+      "id": "SLACK-04",
+      "kind": "書式",
+      "severity": "low",
+      "detail": "scripts/check-workflow-slack-thread.py:27 の行末に空白があり、git diff --check が失敗しました。"
+    }
+  ],
+  "tests": [
+    {
+      "command": "npx jest src/lib/__tests__/slack.test.ts src/lib/__tests__/salon-outbox-delivery.test.ts src/__tests__/handoff-env-inventory.test.ts --coverage=false && node --test tools/cloudflare/slack-thread.test.mjs && python3 -I scripts/check-workflow-slack-thread.py .github/workflows/deploy-watch.yml && python3 -I scripts/check-workflow-slack-thread.py .github/workflows/mutation-l4.yml",
+      "result": "pass",
+      "sha": "560c6062629ce70f12c7e32e2f29e4c748acd65b"
+    },
+    {
+      "command": "python3 -I scripts/check-workflow-slack-thread.py .github/workflows/deploy-watch.yml",
+      "result": "pass",
+      "sha": "560c6062629ce70f12c7e32e2f29e4c748acd65b"
+    },
+    {
+      "command": "python3 -I scripts/check-workflow-slack-thread.py .github/workflows/mutation-l4.yml",
+      "result": "pass",
+      "sha": "560c6062629ce70f12c7e32e2f29e4c748acd65b"
+    },
+    {
+      "command": "npm run lint",
+      "result": "pass",
+      "sha": "560c6062629ce70f12c7e32e2f29e4c748acd65b"
+    },
+    {
+      "command": "npm run lint:debt",
+      "result": "pass",
+      "sha": "560c6062629ce70f12c7e32e2f29e4c748acd65b"
+    },
+    {
+      "command": "npx tsc --noEmit",
+      "result": "pass",
+      "sha": "560c6062629ce70f12c7e32e2f29e4c748acd65b"
+    },
+    {
+      "command": "/usr/bin/sandbox-exec -D \"REVIEW_ROOT=$(pwd -P)\" -f .codex-review/loopback-only.sb /bin/sh .codex-review/offline-run npm run test:coverage:ci -- --maxWorkers=4",
+      "result": "fail",
+      "sha": "560c6062629ce70f12c7e32e2f29e4c748acd65b"
+    },
+    {
+      "command": "PATH=\"$PWD/.codex-review/review-bin:$PATH\" /usr/bin/sandbox-exec -D \"REVIEW_ROOT=$(pwd -P)\" -f .codex-review/loopback-only.sb /bin/sh .codex-review/offline-run npm run test:coverage:ci -- --maxWorkers=4",
+      "result": "pass",
+      "sha": "560c6062629ce70f12c7e32e2f29e4c748acd65b"
+    },
+    {
+      "command": "node -e 'const {total}=require(\"./coverage/coverage-summary.json\"); console.log(JSON.stringify({lines:total.lines,branches:total.branches})); if(total.lines.pct<80||total.branches.pct!==100||total.branches.covered!==total.branches.total)process.exitCode=1'",
+      "result": "pass",
+      "sha": "560c6062629ce70f12c7e32e2f29e4c748acd65b"
+    },
+    {
+      "command": "node --test tools/cloudflare/*.test.mjs",
+      "result": "fail",
+      "sha": "560c6062629ce70f12c7e32e2f29e4c748acd65b"
+    },
+    {
+      "command": "sh .codex-review/offline-run /bin/sh -c 'node --test tools/cloudflare/*.test.mjs'",
+      "result": "fail",
+      "sha": "560c6062629ce70f12c7e32e2f29e4c748acd65b"
+    },
+    {
+      "command": "/usr/bin/sandbox-exec -D \"REVIEW_ROOT=$(pwd -P)\" -f .codex-review/loopback-only.sb /bin/sh .codex-review/offline-run /bin/sh -c 'node --test tools/cloudflare/*.test.mjs'",
+      "result": "pass",
+      "sha": "560c6062629ce70f12c7e32e2f29e4c748acd65b"
+    },
+    {
+      "command": "node --test scripts/warm-runtime-compile-cache.test.mjs scripts/prune-vcr-images.test.mjs scripts/runtime-cpu-sampler.test.cjs scripts/static-asset-cdn-cache.test.cjs scripts/deepmerge-security.test.cjs",
+      "result": "fail",
+      "sha": "560c6062629ce70f12c7e32e2f29e4c748acd65b"
+    },
+    {
+      "command": "/usr/bin/sandbox-exec -D \"REVIEW_ROOT=$(pwd -P)\" -f .codex-review/loopback-only.sb /bin/sh .codex-review/offline-run node --test scripts/warm-runtime-compile-cache.test.mjs scripts/prune-vcr-images.test.mjs scripts/runtime-cpu-sampler.test.cjs scripts/static-asset-cdn-cache.test.cjs scripts/deepmerge-security.test.cjs",
+      "result": "pass",
+      "sha": "560c6062629ce70f12c7e32e2f29e4c748acd65b"
+    },
+    {
+      "command": "node --test scripts/build-runtime-config-base.test.mjs",
+      "result": "pass",
+      "sha": "560c6062629ce70f12c7e32e2f29e4c748acd65b"
+    },
+    {
+      "command": "node --test scripts/export-admin-schedules.test.mjs",
+      "result": "pass",
+      "sha": "560c6062629ce70f12c7e32e2f29e4c748acd65b"
+    },
+    {
+      "command": "node scripts/export-admin-schedules.mjs --check",
+      "result": "pass",
+      "sha": "560c6062629ce70f12c7e32e2f29e4c748acd65b"
+    },
+    {
+      "command": "node --test scripts/local-seed-target.test.mjs",
+      "result": "fail",
+      "sha": "560c6062629ce70f12c7e32e2f29e4c748acd65b"
+    },
+    {
+      "command": "sh .codex-review/offline-run /bin/sh -c 'node --test scripts/local-seed-target.test.mjs'",
+      "result": "pass",
+      "sha": "560c6062629ce70f12c7e32e2f29e4c748acd65b"
+    },
+    {
+      "command": "sh .codex-review/offline-run python3 -I .codex-review/check-workflow-regressions.py",
+      "result": "fail",
+      "sha": "560c6062629ce70f12c7e32e2f29e4c748acd65b"
+    },
+    {
+      "command": "sh .codex-review/offline-run node --test .codex-review/check-slack-entrypoints.test.mjs",
+      "result": "pass",
+      "sha": "560c6062629ce70f12c7e32e2f29e4c748acd65b"
+    },
+    {
+      "command": "gitleaks git --redact=100 --log-opts=66700930f77d5b58026f936df3513c104d2d0015..560c6062629ce70f12c7e32e2f29e4c748acd65b .",
+      "result": "pass",
+      "sha": "560c6062629ce70f12c7e32e2f29e4c748acd65b"
+    },
+    {
+      "command": "git diff --check 66700930f77d5b58026f936df3513c104d2d0015 560c6062629ce70f12c7e32e2f29e4c748acd65b",
+      "result": "fail",
+      "sha": "560c6062629ce70f12c7e32e2f29e4c748acd65b"
+    }
+  ]
+}
+````
+
+## 2回目の判定（560c6062）への対応（2026-12-14）
+
+- SLACK-01（high）：deploy-cloudflare.yml の受け渡しを、Slack の ts の形（`^[0-9]{1,16}\.[0-9]{6}$`）に一致するときだけ GITHUB_ENV に書くよう変更。改行を含む値は書かない。scripts/check-cloudflare-thread-env.sh で、空・正しい値・小数1桁・不正な文字・改行の後に別の変数を付けた値を確かめ、必須の試験に加えた。
+- SLACK-03（medium）：deploy-watch.yml・mutation-l4.yml の検証を Node 版・アプリ版と同じ `[0-9]{1,16}\.[0-9]{6}` に揃え、試験の期待値（小数1桁は直下）を更新。
+- SLACK-04（low）：scripts/check-workflow-slack-thread.py の行末の空白を除去。`git diff --check` 合格。
+- この変更は論理変更 7d37a97b5610fe90 の上限（2回）を使い切っているため、Codex の再検査は本人の判断待ち。

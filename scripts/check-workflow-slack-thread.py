@@ -19,12 +19,12 @@ def run(env,resp):
     finally: sys.stdout=so
     return [p.get('thread_ts') for p in sent], out.getvalue()
 ok={'ok':True}
-cases=[({},'1797150589.437229'),({'SLACK_THREAD_TS':''},'1797150589.437229'),({'SLACK_THREAD_TS':'1700000000.1'},'1700000000.1'),({'SLACK_THREAD_TS':'abc'},None)]
+cases=[({},'1797150589.437229'),({'SLACK_THREAD_TS':''},'1797150589.437229'),({'SLACK_THREAD_TS':'1700000000.123456'},'1700000000.123456'),({'SLACK_THREAD_TS':'1700000000.1'},None),({'SLACK_THREAD_TS':'1700000000.123456\nX=1'},None),({'SLACK_THREAD_TS':'abc'},None)]
 fail=0
 for env,exp in cases:
     ts,_=run(env,[ok]); r=ts[0]
     if r!=exp: fail=1; print('NG',env,r)
-ts,o=run({},[{'ok':False,'error':'x<script>$(id)'}]); 
+ts,o=run({},[{'ok':False,'error':'x<script>$(id)'}]);
 if '<' in o or '$' in o or 'script' not in o: fail=1; print('NG log',o)
 ts,_=run({},[{'ok':False,'error':'thread_not_found'},ok])
 if ts!=['1797150589.437229',None]: fail=1; print('NG retry',ts)
