@@ -352,3 +352,141 @@ Codex の最終出力（全文）:
 - SLACK-03（medium）：deploy-watch.yml・mutation-l4.yml の検証を Node 版・アプリ版と同じ `[0-9]{1,16}\.[0-9]{6}` に揃え、試験の期待値（小数1桁は直下）を更新。
 - SLACK-04（low）：scripts/check-workflow-slack-thread.py の行末の空白を除去。`git diff --check` 合格。
 - この変更は論理変更 7d37a97b5610fe90 の上限（2回）を使い切っているため、Codex の再検査は本人の判断待ち。
+
+## Claude経由のCodex判定（2026-12-15T00:41:53+09:00・3d92fbf8822f）
+
+- 判定（codex-review の台帳）: 保留
+- 検査の種類・モデル・深さ: 最終（refs/remotes/origin/main の先端 22ea39a8f1ebed8b884c9c09f896f9502499e511 から）・gpt-6.2-sol・medium
+- 対象SHA: `3d92fbf8822f5f501a637aad5bc040811f393dd1`
+- 保留の理由: 最終検査の試験に失敗があるのに合格と書かれている
+
+Codex の最終出力（全文）:
+
+````text
+{
+  "verdict": "pass",
+  "target_sha": "3d92fbf8822f5f501a637aad5bc040811f393dd1",
+  "summary": "必須試験はすべて合格し、全921スイート・19,854件が通過しました。分岐カバレッジは15,674件中15,674件で100%です。前回の重大指摘だった配信ジョブの環境変数上書きは解消しました。残る中程度の指摘は、同じチャンネル内での投稿位置の差です。",
+  "scope": "マージ先22ea39a8f1ebed8b884c9c09f896f9502499e511が対象に含まれることを確認し、全18ファイルの差分と、前回検査560c6062629ce70f12c7e32e2f29e4c748acd65bからの全10ファイルの差分を読みました。改行を含む値の拒否、正しい設定値の受け渡し、Slack応答ログの制限、通知の振り分け、親スレッドのエラー時に直下へ1回だけ再送すること、既存の障害集約と個人情報の保護、行末空白の解消を確認しました。記録の必須試験、全件カバレッジ、lint、型検査、CI補助試験、差分の秘密情報検査を実行しました。初回に失敗した試験は、作業フォルダ内に一時ファイルの生成先を固定し、模擬HTTPのループバック待受けを許可して再実行し、合格しました。Slack送信は模擬で行い、E2Eとステージング契約試験は今回の必須範囲外です。検査前後でHEADと追跡ファイルが一致しました。",
+  "findings": [
+    {
+      "id": "SLACK-03",
+      "kind": "入力検証",
+      "severity": "medium",
+      "detail": "前回指摘のPython版は小数部1桁の値を拒否するようになりました。配信ワークフローの .github/workflows/deploy-cloudflare.yml:48 は、形式外の値を渡さず、tools/cloudflare/slack-thread.mjs:12 が未設定として既定の親スレッドを選びます。模擬送信では、小数部が1桁の値で他の経路は直下に投稿しました。また、有効な値の前後に空白がある場合、他の経路は空白を除いて指定先を使い、Cloudflareの配信通知は既定の親スレッドを使いました。どちらの場合も宛先チャンネルは同じです。"
+    }
+  ],
+  "tests": [
+    {
+      "command": "npx jest src/lib/__tests__/slack.test.ts src/lib/__tests__/salon-outbox-delivery.test.ts src/__tests__/handoff-env-inventory.test.ts --coverage=false && node --test tools/cloudflare/slack-thread.test.mjs && python3 -I scripts/check-workflow-slack-thread.py .github/workflows/deploy-watch.yml && python3 -I scripts/check-workflow-slack-thread.py .github/workflows/mutation-l4.yml && bash scripts/check-cloudflare-thread-env.sh .github/workflows/deploy-cloudflare.yml",
+      "result": "pass",
+      "sha": "3d92fbf8822f5f501a637aad5bc040811f393dd1"
+    },
+    {
+      "command": "python3 -I scripts/check-workflow-slack-thread.py .github/workflows/deploy-watch.yml",
+      "result": "pass",
+      "sha": "3d92fbf8822f5f501a637aad5bc040811f393dd1"
+    },
+    {
+      "command": "python3 -I scripts/check-workflow-slack-thread.py .github/workflows/mutation-l4.yml",
+      "result": "pass",
+      "sha": "3d92fbf8822f5f501a637aad5bc040811f393dd1"
+    },
+    {
+      "command": "bash scripts/check-cloudflare-thread-env.sh .github/workflows/deploy-cloudflare.yml",
+      "result": "pass",
+      "sha": "3d92fbf8822f5f501a637aad5bc040811f393dd1"
+    },
+    {
+      "command": "npm run lint",
+      "result": "pass",
+      "sha": "3d92fbf8822f5f501a637aad5bc040811f393dd1"
+    },
+    {
+      "command": "npm run lint:debt",
+      "result": "pass",
+      "sha": "3d92fbf8822f5f501a637aad5bc040811f393dd1"
+    },
+    {
+      "command": "npx tsc --noEmit",
+      "result": "pass",
+      "sha": "3d92fbf8822f5f501a637aad5bc040811f393dd1"
+    },
+    {
+      "command": "npm run test:coverage:ci -- --maxWorkers=4",
+      "result": "fail",
+      "sha": "3d92fbf8822f5f501a637aad5bc040811f393dd1"
+    },
+    {
+      "command": "npm run test:coverage:ci -- --maxWorkers=4 --coverageDirectory=.codex-review/coverage",
+      "result": "pass",
+      "sha": "3d92fbf8822f5f501a637aad5bc040811f393dd1"
+    },
+    {
+      "command": "node -e 'const {total}=require(\"./.codex-review/coverage/coverage-summary.json\"); console.log(JSON.stringify({lines:total.lines,branches:total.branches})); if(total.lines.pct<80||total.branches.pct!==100||total.branches.covered!==total.branches.total)process.exitCode=1'",
+      "result": "pass",
+      "sha": "3d92fbf8822f5f501a637aad5bc040811f393dd1"
+    },
+    {
+      "command": "npx jest src/__tests__/vercel-build-skip.test.ts --coverage=false --runInBand",
+      "result": "pass",
+      "sha": "3d92fbf8822f5f501a637aad5bc040811f393dd1"
+    },
+    {
+      "command": "node --test tools/cloudflare/*.test.mjs",
+      "result": "pass",
+      "sha": "3d92fbf8822f5f501a637aad5bc040811f393dd1"
+    },
+    {
+      "command": "node --test scripts/warm-runtime-compile-cache.test.mjs scripts/prune-vcr-images.test.mjs scripts/runtime-cpu-sampler.test.cjs scripts/static-asset-cdn-cache.test.cjs scripts/deepmerge-security.test.cjs",
+      "result": "pass",
+      "sha": "3d92fbf8822f5f501a637aad5bc040811f393dd1"
+    },
+    {
+      "command": "node --test scripts/build-runtime-config-base.test.mjs",
+      "result": "pass",
+      "sha": "3d92fbf8822f5f501a637aad5bc040811f393dd1"
+    },
+    {
+      "command": "node --test scripts/export-admin-schedules.test.mjs",
+      "result": "pass",
+      "sha": "3d92fbf8822f5f501a637aad5bc040811f393dd1"
+    },
+    {
+      "command": "node scripts/export-admin-schedules.mjs --check",
+      "result": "pass",
+      "sha": "3d92fbf8822f5f501a637aad5bc040811f393dd1"
+    },
+    {
+      "command": "node --test scripts/local-seed-target.test.mjs",
+      "result": "pass",
+      "sha": "3d92fbf8822f5f501a637aad5bc040811f393dd1"
+    },
+    {
+      "command": "TMPDIR=\"$PWD/.codex-review/test-tmp\" node .codex-review/observe-cloudflare-thread.mjs",
+      "result": "pass",
+      "sha": "3d92fbf8822f5f501a637aad5bc040811f393dd1"
+    },
+    {
+      "command": "python3 -I .codex-review/check-python-workflow.py",
+      "result": "pass",
+      "sha": "3d92fbf8822f5f501a637aad5bc040811f393dd1"
+    },
+    {
+      "command": "gitleaks git --redact=100 --log-opts=22ea39a8f1ebed8b884c9c09f896f9502499e511..3d92fbf8822f5f501a637aad5bc040811f393dd1 .",
+      "result": "pass",
+      "sha": "3d92fbf8822f5f501a637aad5bc040811f393dd1"
+    },
+    {
+      "command": "git diff --check 22ea39a8f1ebed8b884c9c09f896f9502499e511 3d92fbf8822f5f501a637aad5bc040811f393dd1",
+      "result": "pass",
+      "sha": "3d92fbf8822f5f501a637aad5bc040811f393dd1"
+    },
+    {
+      "command": "git diff --check 560c6062629ce70f12c7e32e2f29e4c748acd65b 3d92fbf8822f5f501a637aad5bc040811f393dd1",
+      "result": "pass",
+      "sha": "3d92fbf8822f5f501a637aad5bc040811f393dd1"
+    }
+  ]
+}
+````
