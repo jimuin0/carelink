@@ -1,4 +1,4 @@
-import { hasAnalyticsConsent } from './cookie-consent';
+import { signupAnalyticsGrant } from './cookie-consent';
 
 const key = 'carelink-campaign-v1';
 const campaigns = new Map([
@@ -10,28 +10,37 @@ const campaigns = new Map([
   ['threads/social/jp_visitor', 'threads_visitor'],
 ]);
 
-// 同じタブで最後に開いた対象リンクのみ。URLそのものは保存しない。
+// 画面を読み直した後や保存失敗後は、ストレージだけから経路を復元しない。
+let attribution: { grant: object; raw: string } | null = null;
+
 export function captureSignupSource() {
   try {
-    if (!hasAnalyticsConsent()) return sessionStorage.removeItem(key);
+    const grant = signupAnalyticsGrant();
+    if (!grant || attribution?.grant !== grant) attribution = null;
+    if (!grant) return sessionStorage.removeItem(key);
     const params = new URLSearchParams(location.search);
     const parts = ['utm_source', 'utm_medium', 'utm_campaign'].map(name => params.getAll(name));
     if (parts.every(values => values.length === 0)) return;
+    attribution = null;
     sessionStorage.removeItem(key);
     if (parts.some(values => values.length !== 1)) return;
     const code = campaigns.get(parts.flat().join('/'));
-    if (code) sessionStorage.setItem(key, JSON.stringify({ code, time: Date.now() }));
-  } catch { /* 計測不能でも登録を妨げない */ }
+    if (!code) return;
+    const raw = JSON.stringify({ code, time: Date.now() });
+    sessionStorage.setItem(key, raw);
+    attribution = { grant, raw };
+  } catch { attribution = null; }
 }
 
 export function signupSourceMetadata(): { acquisition_v1?: string } {
   try {
-    if (!hasAnalyticsConsent()) return {};
-    const { code, time } = JSON.parse(sessionStorage.getItem(key) || '{}');
-    const age = Date.now() - time;
-    if (Number.isSafeInteger(time) && age >= 0 && age < 1800000 && [...campaigns.values()].includes(code)) {
-      return { acquisition_v1: code };
+    if (attribution && attribution.grant === signupAnalyticsGrant()
+        && sessionStorage.getItem(key) === attribution.raw) {
+      const { code, time } = JSON.parse(attribution.raw);
+      const age = Date.now() - time;
+      if (age >= 0 && age < 1800000) return { acquisition_v1: code };
     }
-  } catch { /* 保存できない環境や破損は未分類 */ }
+  } catch { /* 登録は継続する */ }
+  attribution = null;
   return {};
 }

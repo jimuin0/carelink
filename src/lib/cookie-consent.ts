@@ -19,6 +19,12 @@ export const LEGACY_COOKIE_CONSENT_STORAGE_KEY = 'cookie-consent';
 export const COOKIE_CONSENT_CHANGE_EVENT = 'carelink:cookie-consent-change';
 
 let consentStorageBlocked = false;
+// 経路の帰属に使うのは、この文書で保存できた同意のみ。識別子は永続化しない。
+let currentGrant: object | null = null;
+
+export function signupAnalyticsGrant() {
+  return hasAnalyticsConsent() ? currentGrant : null;
+}
 
 export interface CookiePreferences {
   necessary: true; // 常に true（変更不可）
@@ -69,10 +75,12 @@ export function hasAnsweredCookieBanner(): boolean {
  * 保存できなかった場合も通知はする（購読側は保存値を読み直すので、同意は有効にならない）。
  */
 export function saveCookiePreferences(prefs: CookiePreferences): boolean {
+  currentGrant = null;
   let saved = false;
   try {
     window.localStorage.setItem(COOKIE_CONSENT_STORAGE_KEY, JSON.stringify(prefs));
     consentStorageBlocked = false;
+    if (prefs.analytics) currentGrant = {};
     saved = true;
   } catch {
     // 容量超過でも以前の同意を読み直さない。削除不能ならこのページで計測を止める。
@@ -94,6 +102,7 @@ export function subscribeToCookieConsent(onChange: () => void): () => void {
       event.key === COOKIE_CONSENT_STORAGE_KEY ||
       event.key === LEGACY_COOKIE_CONSENT_STORAGE_KEY
     ) {
+      currentGrant = null;
       onChange();
     }
   };

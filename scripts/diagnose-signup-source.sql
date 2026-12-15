@@ -1,26 +1,10 @@
 -- @check salons.id
 -- @check salons.email_canonical
--- @check salons.created_at
--- @check salons.claimed_by_user_id
--- @check salons.claimed_facility_id
--- @check salons.claimed_at
--- @check salons.source
 -- @check salon_registration_classifications.salon_id
 -- @check salon_registration_classifications.classification
--- @check salon_registration_visibility.salon_id
--- @check salon_registration_visibility.hidden
--- @check salon_duplicate_links.duplicate_receipt_id
 -- @check profiles.id
 -- @check profiles.email_canonical
--- @check profiles.created_at
 -- @check profiles.is_platform_admin
--- @check facility_members.user_id
--- @check facility_members.facility_id
--- @check facility_members.role
--- @check facility_members.created_at
--- @check facility_profiles.id
--- @check facility_profiles.status
--- @check facility_profiles.is_seed
 DO $connguard$
 BEGIN
   IF to_regclass('public.facility_profiles') IS NULL
@@ -33,10 +17,7 @@ BEGIN
 END
 $connguard$;
 
--- プロフィール数と、初めて店舗を管理したアカウント数を分ける。日付は直近の経過日数。
--- 既存の会員が別店舗を足した場合、管理者初登録には数えない。テスト申込との一致は除外の候補。
--- @check operator_notices.sent_at
--- @check operator_notices.created_at
+-- 直近30日間に確認されたアカウント数を経路別に集計する。店舗数は含めない。
 WITH eligible AS (
  SELECT u.confirmed_at AS verified,
  CASE WHEN u.raw_user_meta_data->>'acquisition_v1' IN ('partner_owner','partner_visitor','qr_owner','qr_visitor','threads_owner','threads_visitor')
