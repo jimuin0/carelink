@@ -328,7 +328,7 @@ describe('運営への通知の送信待ち（毎回送り直す）', () => {
       from: () => ({
         update: () => ({
           eq: (_column: string, key: string) => ({
-            abortSignal: () => key === 'first' ? fail() : Promise.resolve({ error: null }),
+            eq: () => ({ select: () => ({ abortSignal: () => key === 'first' ? fail() : Promise.resolve({ error: null, data: [{ key }] }) }) }),
           }),
         }),
       }),
@@ -342,7 +342,7 @@ describe('運営への通知の送信待ち（毎回送り直す）', () => {
     expect(notifyOperator).toHaveBeenLastCalledWith(expect.objectContaining({ title: 'second' }), expect.anything());
     expect(logCronRun).toHaveBeenCalledWith('cron-heartbeat', delivered ? 'success' : 'error', expect.any(Date),
       expect.objectContaining({
-        meta: expect.objectContaining({ operatorNotices: delivered ? { sent: 2, failed: 0 } : { sent: 1, failed: 1 } }),
+        meta: expect.objectContaining({ operatorNotices: delivered ? { recordFailures: 1, sent: 2, failed: 0 } : { recordFailures: 1, sent: 1, failed: 1 } }),
       }));
   });
 
