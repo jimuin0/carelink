@@ -51,6 +51,7 @@ async function harness() {
     'node:fs': fs, 'node:path': require('node:path'), 'node:crypto': { randomBytes: () => Buffer.from('fixture') },
     'node:child_process': { spawn }, 'node:http': { request: httpRequest },
     'node:https': { createServer: (_tls: unknown, callback: typeof handler) => { handler = callback; return server; } },
+    './managed-vm.cjs': { managedVM: () => false },
     './ci-test-tls.mjs': { createLocalCertificate: () => ({ key: 'PRIVATE_FIXTURE', cert: 'PUBLIC_FIXTURE' }) },
   };
   runInNewContext(transpileModule(source, { compilerOptions: { module: ModuleKind.CommonJS, target: ScriptTarget.ES2022 } }).outputText, {
