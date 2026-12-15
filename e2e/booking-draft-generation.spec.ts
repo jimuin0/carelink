@@ -14,10 +14,10 @@ test.use({ serviceWorkers: 'block', trace: 'off', screenshot: 'off', video: 'off
 observeNavigations(test);
 const facilityId = randomUUID(), menuId = randomUUID(), staffId = randomUUID();
 const slug = `synthetic-booking-generation-${facilityId}`;
-let seeded = false, container: string;
+let seeded = false;
 const bookingPath = `/facility/${slug}/booking`;
 function sql(value: string) {
-  const result = spawnSync('docker', ['exec', '-i', container, 'psql', '-X', '-v', 'ON_ERROR_STOP=1', '-U', 'postgres', '-d', 'postgres'], { input: value, encoding: 'utf8' });
+  const result = spawnSync(process.execPath, ['scripts/ci-fixture.mjs'], { input: value, encoding: 'utf8' });
   if (result.status !== 0) throw new Error('Isolated synthetic booking-generation fixture SQL failed');
 }
 test.beforeAll(async ({ request }) => {
@@ -29,11 +29,7 @@ test.beforeAll(async ({ request }) => {
     throw new Error('App Supabase CSP must prove a local API before any synthetic fixture is created');
   }
   const nativeCI = process.env.CI === 'true' && process.env.GITHUB_ACTIONS === 'true';
-  if (!nativeCI && !/^unix:\/\/.+\/\.docker\/run\/docker\.sock$/.test(process.env.DOCKER_HOST || '')) throw new Error('Local Docker socket required');
-  const found = spawnSync('docker', ['ps', '--filter', 'name=^supabase_db_carelink$', '--filter', 'label=com.docker.compose.project=carelink', '--format', '{{.Names}}'], { encoding: 'utf8' });
-  const names = found.stdout.trim().split('\n').filter(Boolean);
-  if (found.status !== 0 || names.length !== 1 || names[0] !== 'supabase_db_carelink') throw new Error('Exactly one isolated carelink database container required');
-  container = names[0];
+  if (!nativeCI || process.env.CARELINK_PRIVATE_E2E !== '1') throw new Error('Private CI required');
   sql(`BEGIN;
     DO $$ BEGIN IF current_database()<>'postgres' OR current_setting('server_version_num')::int/10000<>17 THEN RAISE EXCEPTION 'isolated PG17 required'; END IF; END $$;
     INSERT INTO public.facility_profiles(id,name,slug,business_type,prefecture,city,address,status)

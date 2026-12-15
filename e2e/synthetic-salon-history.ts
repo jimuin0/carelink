@@ -21,8 +21,8 @@ export function seedSyntheticSalonHistory(rows: Readonly<Record<string, unknown>
   }
   const fields=columns.filter(column=>rows.some(row=>Object.hasOwn(row,column)));
   const encoded=Buffer.from(JSON.stringify(rows)).toString('base64');
-  execFileSync('docker',['exec','-i','supabase_db_carelink','psql','-U','postgres','-d','postgres','-X','-q','-v','ON_ERROR_STOP=1'],{
-    env:{PATH:process.env.PATH,DOCKER_HOST:'unix:///var/run/docker.sock'},
+  execFileSync(process.execPath, ['scripts/ci-fixture.mjs'],{
+    env:{PATH:process.env.PATH},
     input:`BEGIN; DO $$ BEGIN IF current_database()<>'postgres' OR current_user<>'postgres'
       OR current_setting('server_version_num')::integer NOT BETWEEN 170000 AND 179999
       THEN RAISE EXCEPTION 'disposable owner import required'; END IF; END $$;

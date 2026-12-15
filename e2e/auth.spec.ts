@@ -40,19 +40,10 @@ test.describe('認証フロー', () => {
     }
     authOrigin = verifiedOrigin;
     const nativeCI = process.env.CI === 'true' && process.env.GITHUB_ACTIONS === 'true';
-    if (!nativeCI && !/^unix:\/\/.+\/\.docker\/run\/docker\.sock$/.test(process.env.DOCKER_HOST || '')) {
-      throw new Error('Auth E2E requires the dedicated local Docker runtime');
-    }
-    const stack = spawnSync('docker', ['ps', '--filter', 'label=com.docker.compose.project=carelink', '--format', '{{.Names}}'],
-      { encoding: 'utf8' });
-    const names = stack.stdout.trim().split('\n');
-    if (stack.status !== 0 || names.filter(name => name === 'supabase_db_carelink').length !== 1
-      || names.filter(name => name === 'supabase_kong_carelink').length !== 1) {
-      throw new Error('Auth E2E requires the disposable carelink Auth/database stack');
-    }
-    const database = spawnSync('docker', ['exec', 'supabase_db_carelink', 'psql', '-X', '-A', '-t', '-v', 'ON_ERROR_STOP=1',
-      '-U', 'postgres', '-d', 'postgres', '-c', "SELECT current_database()='postgres' AND current_setting('server_version_num')::int/10000=17"],
-    { encoding: 'utf8' });
+    if (!nativeCI || process.env.CARELINK_PRIVATE_E2E !== '1') throw new Error('Private CI required');
+    const database = spawnSync(process.execPath, ['scripts/ci-fixture.mjs'], {
+      encoding: 'utf8', input: "SELECT current_database()='postgres' AND current_setting('server_version_num')::int/10000=17;"
+    });
     if (database.status !== 0 || database.stdout.trim() !== 't') {
       throw new Error('Auth E2E requires the disposable PG17 database');
     }
