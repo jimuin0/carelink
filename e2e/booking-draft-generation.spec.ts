@@ -1,3 +1,4 @@
+import { existsSync } from 'node:fs';
 import { observeNavigations } from './helpers/navigation-observation';
 import { test, expect, type BrowserContext, type Page } from '@playwright/test';
 import { randomUUID } from 'node:crypto';
@@ -29,7 +30,7 @@ test.beforeAll(async ({ request }) => {
     throw new Error('App Supabase CSP must prove a local API before any synthetic fixture is created');
   }
   const nativeCI = process.env.CI === 'true' && process.env.GITHUB_ACTIONS === 'true';
-  if (!nativeCI || process.env.CARELINK_PRIVATE_E2E !== '1') throw new Error('Private CI required');
+  if (!nativeCI || !existsSync('/run/carelink/sql')) throw new Error('Private CI required');
   sql(`BEGIN;
     DO $$ BEGIN IF current_database()<>'postgres' OR current_setting('server_version_num')::int/10000<>17 THEN RAISE EXCEPTION 'isolated PG17 required'; END IF; END $$;
     INSERT INTO public.facility_profiles(id,name,slug,business_type,prefecture,city,address,status)

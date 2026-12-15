@@ -123,7 +123,7 @@ const E2E_DOCKER_RUN = [
   '          node scripts/ci-isolation.mjs run --rm --network none --ipc private --shm-size=1g \\',
   '            --user "$(id -u):$(id -g)" \\',
   '            -e HOME=/tmp \\',
-  '            -e CI -e GITHUB_ACTIONS -e RUNNER_TEMP=/tmp -e CARELINK_PRIVATE_E2E=1 \\',
+  '            -e CI -e GITHUB_ACTIONS -e RUNNER_TEMP=/tmp \\',
   '            -e SALON_REGISTRATION_V2_ENABLED -e SKIP_ENV_VALIDATION -e PLAYWRIGHT_BASE_URL \\',
   '            -e NEXT_PUBLIC_SUPABASE_URL -e NEXT_PUBLIC_SUPABASE_ANON_KEY -e SUPABASE_SERVICE_ROLE_KEY \\',
   '            -v "$GITHUB_WORKSPACE:$GITHUB_WORKSPACE" \\',

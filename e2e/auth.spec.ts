@@ -1,3 +1,4 @@
+import { existsSync } from 'node:fs';
 import { test, expect, type Page } from '@playwright/test';
 import { randomUUID } from 'node:crypto';
 import { spawnSync } from 'node:child_process';
@@ -40,7 +41,7 @@ test.describe('認証フロー', () => {
     }
     authOrigin = verifiedOrigin;
     const nativeCI = process.env.CI === 'true' && process.env.GITHUB_ACTIONS === 'true';
-    if (!nativeCI || process.env.CARELINK_PRIVATE_E2E !== '1') throw new Error('Private CI required');
+    if (!nativeCI || !existsSync('/run/carelink/sql')) throw new Error('Private CI required');
     const database = spawnSync(process.execPath, ['scripts/ci-fixture.mjs'], {
       encoding: 'utf8', input: "SELECT current_database()='postgres' AND current_setting('server_version_num')::int/10000=17;"
     });

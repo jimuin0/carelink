@@ -1,3 +1,4 @@
+import { existsSync } from 'node:fs';
 import { test, expect, type BrowserContext, type Page } from '@playwright/test';
 import { randomUUID } from 'node:crypto';
 import { spawnSync } from 'node:child_process';
@@ -19,7 +20,7 @@ test.beforeAll(async({request})=>{
   const r=await request.get('/register');const csp=r.headers()['content-security-policy'] || '';
   if(!/https?:\/\/(?:127\.0\.0\.1:54321|localhost:54321|localhost:54330)(?:\s|;|$)/.test(csp))throw new Error('Local Supabase CSP required');
   const ci=process.env.CI==='true'&&process.env.GITHUB_ACTIONS==='true';
-  if (!ci || process.env.CARELINK_PRIVATE_E2E !== '1') throw new Error('Private CI required');
+  if (!ci || !existsSync('/run/carelink/sql')) throw new Error('Private CI required');
   sql(`BEGIN;DO $$ BEGIN IF current_database()<>'postgres' OR current_setting('server_version_num')::int/10000<>17 OR to_regclass('public.booking_create_operations') IS NULL THEN RAISE EXCEPTION 'isolated new PG17 catalog required'; END IF; END $$;
     INSERT INTO public.facility_profiles(id,name,slug,business_type,prefecture,city,address,status,business_hours) VALUES('${facilityId}','合成受付検証店','${slug}','ヘアサロン','検証県','検証市','合成住所','draft','{"mon":{"open":"09:00","close":"20:00"},"tue":{"open":"09:00","close":"20:00"},"wed":{"open":"09:00","close":"20:00"},"thu":{"open":"09:00","close":"20:00"},"fri":{"open":"09:00","close":"20:00"},"sat":{"open":"09:00","close":"20:00"},"sun":{"open":"09:00","close":"20:00"}}');
     INSERT INTO public.facility_menus(id,facility_id,category,name,price,duration_minutes,is_published) VALUES('${menuId}','${facilityId}','カット','合成受付カット',500,30,true);

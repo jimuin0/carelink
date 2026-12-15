@@ -21,7 +21,7 @@ export function fixtureInput(body) {
 async function main() {
   const args = process.argv.slice(2);
   if (process.env.CI !== 'true' || process.env.GITHUB_ACTIONS !== 'true' ||
-      process.env.RUNNER_OS !== 'Linux' || process.env.NEXT_PUBLIC_SUPABASE_URL !== 'http://127.0.0.1:54321' ||
+      process.platform !== 'linux' || process.env.NEXT_PUBLIC_SUPABASE_URL !== 'http://127.0.0.1:54321' ||
       args.slice(0,6).join(' ') !== 'run --rm --network none --ipc private' ||
       args.at(-1) !== 'scripts/run-ci-e2e.mjs') throw Error('CI only');
   if (args.filter(a=>a==='-v').length!==1 || args.some(a=>/docker\.sock|^--(?:privileged|mount|pid|volumes-from)/.test(a))) throw Error('Unexpected mount');
