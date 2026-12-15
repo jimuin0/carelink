@@ -4629,6 +4629,36 @@ export type Database = {
           },
         ]
       }
+      operator_notices: {
+        Row: {
+          claimed_at: string | null
+          created_at: string
+          key: string
+          email_sent_at: string | null
+          payload: Json
+          sent_at: string | null
+          slack_sent_at: string | null
+        }
+        Insert: {
+          claimed_at?: string | null
+          created_at?: string
+          key: string
+          email_sent_at?: string | null
+          payload: Json
+          sent_at?: string | null
+          slack_sent_at?: string | null
+        }
+        Update: {
+          claimed_at?: string | null
+          created_at?: string
+          key?: string
+          email_sent_at?: string | null
+          payload?: Json
+          sent_at?: string | null
+          slack_sent_at?: string | null
+        }
+        Relationships: []
+      }
       option_catalog: {
         Row: {
           contact_only: boolean
@@ -8067,6 +8097,14 @@ export type Database = {
           name: string
           visit_count: number
         }[]
+      }
+      claim_operator_notices: {
+        Args: { p_keys?: string[]; p_limit: number; p_now: string }
+        Returns: { email_sent: boolean; email_until: string | null; key: string; payload: Json; slack_sent: boolean }[]
+      }
+      enqueue_operator_reports: {
+        Args: { p_kind: string; p_now: string }
+        Returns: Json
       }
       get_user_points_balance: { Args: { p_user_id: string }; Returns: number }
       gettransactionid: { Args: never; Returns: unknown }

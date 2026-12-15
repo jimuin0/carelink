@@ -184,3 +184,4 @@ DB は移行で変更していないので、DB の戻しは要らない。
 - 本番での実績（2026-11-12）：`8dcb5cb` の配信で確認が誤判定（見出しの `<br/>`）→ 自動で `fe7c4d7` へ戻った。#922 で判定を直し、`18d6583` の配信が全ステップ成功。
 - 公開設定（`NEXT_PUBLIC_*`・`CLOUDFLARE_ACCOUNT_ID`）はリポジトリ変数が唯一の置き場。手動配信（`npm run deploy:cloudflare`）も `gh variable list` で同じ値を読む。
 - secret `CLOUDFLARE_API_TOKEN`：本人が作成・登録（2026-11-11）。控えは Render の環境グループ `carelink-cloudflare-deploy`。
+  - 2026-12-14：Cloudflare アカウントのメンバーを kanbara だけにするため、tokuhal 個人のトークンから、carelink アカウント所有のトークン「carelink GitHub deploy」（Workers Scripts Write・Queues Write・Account Settings Read の最小権限）へ差し替えた（本人承認）。Render の控えは旧トークンのままで、旧トークンはこのアカウントに届かない。新しい値は GitHub の secret にだけある。

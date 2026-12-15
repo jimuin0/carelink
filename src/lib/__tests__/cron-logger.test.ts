@@ -334,3 +334,19 @@ describe('withCronLog', () => {
     }));
   });
 });
+
+describe('cronError の waitMs（ON-30）', () => {
+  test('保存が上限内に終わらなくても 500 を返し、error の通知は保存の前に登録済み', async () => {
+    jest.useFakeTimers();
+    const { cronError: ce } = jest.requireActual('@/lib/cron-logger') as typeof import('@/lib/cron-logger');
+    const supa = jest.requireMock('@/lib/supabase-server') as { createServiceRoleClient: jest.Mock };
+    supa.createServiceRoleClient.mockReturnValueOnce({ from: () => ({ insert: () => new Promise(() => {}) }) });
+    const alert = jest.requireMock('@/lib/alert') as { alertCaughtError: jest.Mock };
+    alert.alertCaughtError.mockClear();
+    const p = ce('job-x', new Date(), new Error('boom'), { waitMs: 1_000 });
+    await jest.advanceTimersByTimeAsync(2_000);
+    expect((await p).status).toBe(500);
+    expect(alert.alertCaughtError).toHaveBeenCalledTimes(1);
+    jest.useRealTimers();
+  });
+});
