@@ -1,3 +1,4 @@
+import { managedVM } from '../scripts/managed-vm.cjs';
 import { existsSync } from 'node:fs';
 import { test, expect, type Page } from '@playwright/test';
 import { randomUUID } from 'node:crypto';
@@ -40,7 +41,7 @@ test.describe('認証フロー', () => {
       throw new Error('Auth E2E requires the local Supabase API in the app CSP');
     }
     authOrigin = verifiedOrigin;
-    const nativeCI = process.env.CI === 'true' && process.env.GITHUB_ACTIONS === 'true';
+    const nativeCI = process.env.CI === 'true' && (process.env.GITHUB_ACTIONS === 'true' || managedVM());
     if (!nativeCI || !existsSync('/run/carelink/sql')) throw new Error('Private CI required');
     const database = spawnSync(process.execPath, ['scripts/ci-fixture.mjs'], {
       encoding: 'utf8', input: "SELECT current_database()='postgres' AND current_setting('server_version_num')::int/10000=17;"

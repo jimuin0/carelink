@@ -1,3 +1,4 @@
+import { managedVM } from '../scripts/managed-vm.cjs';
 import { existsSync } from 'node:fs';
 import { observeNavigations } from './helpers/navigation-observation';
 import { test, expect, type BrowserContext, type Page } from '@playwright/test';
@@ -29,7 +30,7 @@ test.beforeAll(async ({ request }) => {
   if (!/https?:\/\/(?:127\.0\.0\.1:54321|localhost:54321|localhost:54330)(?:\s|$)/.test(connect)) {
     throw new Error('App Supabase CSP must prove a local API before any synthetic fixture is created');
   }
-  const nativeCI = process.env.CI === 'true' && process.env.GITHUB_ACTIONS === 'true';
+  const nativeCI = process.env.CI === 'true' && (process.env.GITHUB_ACTIONS === 'true' || managedVM());
   if (!nativeCI || !existsSync('/run/carelink/sql')) throw new Error('Private CI required');
   sql(`BEGIN;
     DO $$ BEGIN IF current_database()<>'postgres' OR current_setting('server_version_num')::int/10000<>17 THEN RAISE EXCEPTION 'isolated PG17 required'; END IF; END $$;

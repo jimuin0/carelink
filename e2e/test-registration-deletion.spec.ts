@@ -1,3 +1,4 @@
+import { managedVM } from '../scripts/managed-vm.cjs';
 import { test, expect } from '@playwright/test';
 import { randomUUID } from 'node:crypto';
 import { createClient, type SupabaseClient } from '@supabase/supabase-js';
@@ -8,7 +9,7 @@ import { commitSalonSubmission } from '../src/lib/salon-submission-commit';
 // 消してはいけないものを消せないことが本題なので、断る条件を 1 つずつ実 DB で確かめる。
 // 使い捨ての CI の DB にだけ合成データを作る。
 test.beforeAll(() => {
-  if (process.env.CI !== 'true' || process.env.GITHUB_ACTIONS !== 'true'
+  if (process.env.CI !== 'true' || (process.env.GITHUB_ACTIONS !== 'true' && !managedVM())
     || process.env.NEXT_PUBLIC_SUPABASE_URL !== 'https://localhost:54330'
     || process.env.PLAYWRIGHT_BASE_URL !== 'https://localhost:3000'
     || !process.env.SUPABASE_SERVICE_ROLE_KEY || process.env.RESEND_API_KEY) {

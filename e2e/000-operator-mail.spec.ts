@@ -1,3 +1,4 @@
+import { managedVM } from '../scripts/managed-vm.cjs';
 import { test, expect, type Response, type Route } from '@playwright/test';
 import { createClient } from '@supabase/supabase-js';
 import { randomUUID } from 'node:crypto';
@@ -6,7 +7,7 @@ import { randomUUID } from 'node:crypto';
 // must be absent: no production mail, customer records or hosted seeding.
 test.use({ serviceWorkers: 'block', trace: 'off', screenshot: 'off', video: 'off' });
 test.beforeAll(() => {
-  if (process.env.CI !== 'true' || process.env.GITHUB_ACTIONS !== 'true'
+  if (process.env.CI !== 'true' || (process.env.GITHUB_ACTIONS !== 'true' && !managedVM())
     || process.env.NEXT_PUBLIC_SUPABASE_URL !== 'https://localhost:54330'
     || process.env.PLAYWRIGHT_BASE_URL !== 'https://localhost:3000'
     || !process.env.SUPABASE_SERVICE_ROLE_KEY || process.env.RESEND_API_KEY

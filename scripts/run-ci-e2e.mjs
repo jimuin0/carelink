@@ -1,3 +1,4 @@
+import { managedVM } from './managed-vm.cjs';
 // One disposable lifecycle: TLS dependency -> production build -> Playwright.
 // No application code, cookie security or browser mixed-content policy is bypassed.
 import { existsSync, mkdtempSync, writeFileSync, unlinkSync, rmdirSync } from 'node:fs';
@@ -50,7 +51,7 @@ async function run(args, env) {
 }
 
 async function main() {
-  if (process.env.GITHUB_ACTIONS !== 'true' || process.env.CI !== 'true'
+  if ((process.env.GITHUB_ACTIONS !== 'true' && !managedVM()) || process.env.CI !== 'true'
     || process.env.PLAYWRIGHT_BASE_URL !== 'https://localhost:3000'
     || process.env.NEXT_PUBLIC_SUPABASE_URL !== 'http://127.0.0.1:54321'
     || !process.env.RUNNER_TEMP || !isAbsolute(process.env.RUNNER_TEMP)

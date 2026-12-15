@@ -1,3 +1,4 @@
+import { managedVM } from '../scripts/managed-vm.cjs';
 import { execFileSync } from 'node:child_process';
 import { UUID_REGEX } from '../src/lib/constants';
 
@@ -7,7 +8,7 @@ import { UUID_REGEX } from '../src/lib/constants';
 const columns = ['id','email','facility_name','business_type','phone','representative_name',
   'contact_name','source','prefecture','city','address','building_name','is_public','status','created_at'];
 export function seedSyntheticSalonHistory(rows: Readonly<Record<string, unknown>>[]) {
-  if (process.env.CI !== 'true' || process.env.GITHUB_ACTIONS !== 'true'
+  if (process.env.CI !== 'true' || (process.env.GITHUB_ACTIONS !== 'true' && !managedVM())
     || process.env.NEXT_PUBLIC_SUPABASE_URL !== 'https://localhost:54330'
     || process.env.PLAYWRIGHT_BASE_URL !== 'https://localhost:3000'
     || process.env.RESEND_API_KEY || process.env.LINE_CHANNEL_ACCESS_TOKEN_CARELINK || process.env.LINE_CUSTOMER_CHANNEL_ACCESS_TOKEN) {

@@ -1,3 +1,4 @@
+import { managedVM } from '../scripts/managed-vm.cjs';
 import { approveSyntheticListing } from './listing-verification-fixture';
 // 来院者（一般ユーザー）のキャンセルフロー E2E のセットアップ。
 // CI の隔離 Supabase に、来院者ユーザー＋その本人名義の予約(confirmed・未来日)を seed し、
@@ -21,7 +22,7 @@ function jstTomorrow(): string {
 }
 
 setup('provision visitor and a cancelable booking', async ({ page }) => {
-  if (process.env.CI !== 'true' || process.env.GITHUB_ACTIONS !== 'true'
+  if (process.env.CI !== 'true' || (process.env.GITHUB_ACTIONS !== 'true' && !managedVM())
     || process.env.NEXT_PUBLIC_SUPABASE_URL !== 'https://localhost:54330'
     || process.env.PLAYWRIGHT_BASE_URL !== 'https://localhost:3000') {
     throw new Error('visitor fixture requires the managed disposable HTTPS CI lifecycle');
