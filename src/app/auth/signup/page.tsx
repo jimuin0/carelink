@@ -1,5 +1,6 @@
 'use client';
 
+import { signupSourceMetadata } from '@/lib/signup-source';
 import { Suspense, useEffect, useRef, useState, type FormEvent } from 'react';
 import { useForm, useWatch } from 'react-hook-form';
 import { zodResolver } from '@hookform/resolvers/zod';
@@ -220,7 +221,7 @@ function SignupContent() {
         options: {
           // display_name/phone/prefecture は auth.users.raw_user_meta_data に保存され、
           // handle_new_user トリガー(DDL)経由で profiles へ複製される。
-          data: { display_name: data.display_name, phone: data.phone, prefecture: data.prefecture },
+          data: { ...signupSourceMetadata(), display_name: data.display_name, phone: data.phone, prefecture: data.prefecture },
           emailRedirectTo,
         },
       });
