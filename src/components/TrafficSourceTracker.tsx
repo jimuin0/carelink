@@ -1,5 +1,7 @@
 'use client';
 
+import { captureSignupSource } from '@/lib/signup-source';
+import { subscribeToCookieConsent } from '@/lib/cookie-consent';
 import { useEffect } from 'react';
 
 export const TRAFFIC_SOURCE_STORAGE_KEY = 'carelink-traffic-source-v1';
@@ -88,6 +90,11 @@ function detectSourceFromReferrer(referrer: string): {
 }
 
 export default function TrafficSourceTracker() {
+  useEffect(() => {
+    captureSignupSource();
+    return subscribeToCookieConsent(captureSignupSource);
+  }, []);
+
   useEffect(() => {
     try {
       // このタブですでに流入元を取得済みなら上書きしない
