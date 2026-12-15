@@ -135,6 +135,16 @@ describe('deliverOperatorNotices', () => {
     expect(await deliverOperatorNotices(db, NOW)).toEqual({ sent: 1, failed: 1, deferred: true });
   });
 
+  test('2回目の取り出し開始時に例外が出ても、送信済み件数を保ち再送しない（ON-29）', async () => {
+    const { db } = fakeDb([{ data: [row('a')] }, {}]);
+    const rpc = jest.fn().mockImplementationOnce((db as { rpc: jest.Mock }).rpc)
+      .mockImplementationOnce(() => { throw new Error('rpc unavailable'); });
+    Object.assign(db, { rpc });
+    expect(await deliverOperatorNotices(db, NOW)).toEqual({ sent: 1, failed: 1, deferred: true });
+    expect(rpc).toHaveBeenCalledTimes(2);
+    expect(notifyOperator).toHaveBeenCalledTimes(1);
+  });
+
   test('2回目以降の取り出しが応答しなくても、それまでの結果を返す（ON-29）', async () => {
     jest.useFakeTimers();
     const { db } = fakeDb([{ data: [row('a')] }, {}]);

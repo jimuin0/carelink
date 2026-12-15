@@ -27,7 +27,21 @@ const SAFE_SLACK_ERROR_CODES = new Set([
   'not_authed', 'invalid_auth', 'token_revoked', 'account_inactive',
   'missing_scope', 'channel_not_found', 'not_in_channel', 'is_archived',
   'restricted_action', 'ratelimited', 'internal_error', 'fatal_error',
+  'thread_not_found', 'invalid_thread_ts',
 ]);
+
+// 通知専用チャンネル（C0A8QP9QA9F）では、このプロジェクトの親投稿「【carelink】」のスレッドへ入れる
+// （2026-12-13 本人決定。親投稿は業務Botで作成済み、ts は notify-hub/docs/parents.tsv）。
+// SLACK_THREAD_TS を設定するとその値を使い、空文字にすると直下へ投稿する。別チャンネルでは明示設定時だけ使う。
+export const SLACK_PROJECT_CHANNEL = 'C0A8QP9QA9F';
+export const SLACK_PROJECT_THREAD_TS_DEFAULT = '1797150589.437229';
+
+/** 宛先チャンネルに付ける親投稿の ts。付けないときは undefined。 */
+export function projectThreadTs(channel: string): string | undefined {
+  const configured = process.env.SLACK_THREAD_TS;
+  const value = (configured ?? (channel === SLACK_PROJECT_CHANNEL ? SLACK_PROJECT_THREAD_TS_DEFAULT : '')).trim();
+  return /^\d{1,16}\.\d{6}$/.test(value) ? value : undefined;
+}
 const TRANSIENT_GROUPING_SUPPRESSION_MS = 60 * 60 * 1000;
 const transientGroupingSuppressions = new Map<string, number>();
 
@@ -56,6 +70,12 @@ export interface SlackPostOptions {
   icon_emoji?: string;
   unfurl_links?: boolean;
   unfurl_media?: boolean;
+  /**
+   * true のとき、プロジェクトの親投稿のスレッドへ入れる（projectThreadTs）。thread_ts を指定したときは無視。
+   * 本人の対応が要る通知・ボタン付き・自前でスレッドを使う通知には付けない（チャンネル直下のまま）。
+   * 親投稿が見つからない（thread_not_found 等）ときは 1 回だけ直下へ送り直す（通知を失わない）。
+   */
+  projectThread?: boolean;
 }
 
 export interface SlackPostResult {
@@ -89,6 +109,15 @@ export async function postToSlack(opts: SlackPostOptions): Promise<SlackPostResu
   if (!channel) return { ok: false, error: 'no_channel' };
   if (!opts.text && !opts.blocks) return { ok: false, error: 'empty_payload' };
 
+  const threadTs = opts.thread_ts || (opts.projectThread ? projectThreadTs(channel) : undefined);
+  const first = await sendPostMessage(token, channel, { ...opts, thread_ts: threadTs });
+  if (!opts.thread_ts && threadTs && (first.error === 'thread_not_found' || first.error === 'invalid_thread_ts')) {
+    return sendPostMessage(token, channel, { ...opts, thread_ts: undefined });
+  }
+  return first;
+}
+
+async function sendPostMessage(token: string, channel: string, opts: SlackPostOptions): Promise<SlackPostResult> {
   const body: Record<string, unknown> = { channel };
   if (opts.text) body.text = opts.text;
   if (opts.blocks) body.blocks = opts.blocks;

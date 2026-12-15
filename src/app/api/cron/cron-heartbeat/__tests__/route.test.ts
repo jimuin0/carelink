@@ -332,14 +332,19 @@ describe('運営への通知の送信待ち（毎回送り直す）', () => {
       }));
   });
 
-  test('1件目の取り出し失敗でも例外にならず error 記録の meta に内訳が残る（ON-29）', async () => {
+  test.each([
+    ['DBエラー', () => ({ abortSignal: async () => ({ data: null, error: { message: 'db down' } }) })],
+    ['呼び出し時の例外', () => { throw new Error('rpc unavailable'); }],
+    ['応答の欠落', () => ({ abortSignal: async () => null })],
+    ['時間切れ', () => ({ abortSignal: () => new Promise(() => {}) })],
+  ] as const)('1件目の取り出し失敗（%s）でも error 記録の meta に内訳が残る（ON-29）', async (_label, rpc) => {
     const actualDeliver = jest.requireActual('@/lib/operator-notice-outbox').deliverOperatorNotices;
-    const failingDb = {
-      rpc: () => ({ abortSignal: () => Promise.resolve({ data: null, error: { message: 'db down' } }) }),
-    };
+    const failingDb = { rpc };
     (createServiceRoleClient as jest.Mock).mockReturnValueOnce(failingDb);
     deliverOperatorNotices.mockImplementationOnce(actualDeliver);
-    await GET(makeRequest());
+    const response = GET(makeRequest());
+    await jest.advanceTimersByTimeAsync(50_000);
+    await response;
     expect(logCronRun).toHaveBeenCalledWith('cron-heartbeat', 'error', expect.any(Date),
       expect.objectContaining({
         error_msg: '運営への通知を送れませんでした（送信待ちに残っています）',

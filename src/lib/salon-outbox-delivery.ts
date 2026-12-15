@@ -54,7 +54,8 @@ export async function prepareSalonOutboxDelivery(
       ? `CareLink ${T.application}の承認メールを申込者へ送信しました\n店舗名：${name}\n確認先：${SITE_URL}/admin/registrations`
       : `CareLink ${T.application}の受付\n店舗名：${name}\n確認先：${SITE_URL}/admin/registrations`;
     return async () => {
-      const result = await postToSlack({ text, unfurl_links: false, unfurl_media: false });
+      // 受付は本人の確認（承認作業）が要るので直下。承認メールの送信済みのお知らせは親投稿のスレッドへ（2026-12-13 本人決定）。
+      const result = await postToSlack({ text, unfurl_links: false, unfurl_media: false, projectThread: job.notification_kind === 'approval_sent' });
       return result.ok && typeof result.ts === 'string' && result.ts.length > 0 ? 'delivered' : 'uncertain';
     };
   }
@@ -157,7 +158,7 @@ function prepareApprovalEmail(
     if (missing) {
       await postToSlack({
         text: `CareLink ${T.application}の承認メールを申込者へ送信しました\n確認先：${SITE_URL}/admin/registrations`,
-        unfurl_links: false, unfurl_media: false,
+        unfurl_links: false, unfurl_media: false, projectThread: true,
       }).catch(() => undefined);
     }
     return outcome;

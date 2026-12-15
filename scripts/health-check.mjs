@@ -18,6 +18,7 @@
  */
 
 import { readFileSync } from 'node:fs';
+import { postToProjectThread } from '../tools/cloudflare/slack-thread.mjs';
 import { isHealthy, formatHealthSummary } from '../src/lib/render-cron.mjs';
 import { monitorPlan } from '../src/lib/cron-dispatch.mjs';
 import { callCron } from './cron-request.mjs';
@@ -52,13 +53,8 @@ async function postSlack(text) {
     return;
   }
   try {
-    const res = await fetch('https://slack.com/api/chat.postMessage', {
-      method: 'POST',
-      headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json; charset=utf-8' },
-      body: JSON.stringify({ channel, text: `【監視・基盤】${text}` }),
-      signal: AbortSignal.timeout(TIMEOUT_MS),
-    });
-    const body = await res.json().catch(() => ({}));
+    // 外形監視の通報は、通知専用チャンネルではプロジェクトの親投稿のスレッドへ入れる（2026-12-13 本人決定）。
+    const body = await postToProjectThread({ token, channel, text: `【監視・基盤】${text}`, signal: AbortSignal.timeout(TIMEOUT_MS) });
     if (!body.ok) console.error('[health-check] Slack 投稿失敗:', body.error);
   } catch (e) {
     console.error('[health-check] Slack 例外:', e instanceof Error ? e.message : String(e));

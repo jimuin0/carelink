@@ -115,12 +115,18 @@ export async function deliverOperatorNotices(db: SupabaseClient, now: Date, keys
   for (let i = 0; i < BATCH; i++) {
     if (left() < CLAIM_MIN_MS + MIN_SEND_MS + CLAIM_SLACK_MS) break;
     const claimMs = left() - MIN_SEND_MS - CLAIM_SLACK_MS;
-    // 何件目の取り出しが失敗・無応答でも例外にせず、失敗1件を数えて送り残しとして返す（ON-29）
-    const claimed = await withDeadline(
-      db.rpc('claim_operator_notices', { p_now: now.toISOString(), p_limit: 1, p_keys: keys ?? null }).abortSignal(AbortSignal.timeout(claimMs)),
-      claimMs, 'claim').catch((e: unknown) => ({ data: null, error: e }));
-    if (claimed.error || !Array.isArray(claimed.data)) {
-      result.failed += 1; break;
+    // RPCの開始時に例外が出ても、ここまでの送信結果と送り残しを記録する（ON-29）。
+    let claimed;
+    try {
+      claimed = await withDeadline(
+        db.rpc('claim_operator_notices', { p_now: now.toISOString(), p_limit: 1, p_keys: keys ?? null }).abortSignal(AbortSignal.timeout(claimMs)),
+        claimMs, 'claim');
+    } catch {
+      claimed = null;
+    }
+    if (!claimed || claimed.error || !Array.isArray(claimed.data)) {
+      result.failed += 1;
+      break;
     }
     if (claimed.data.length === 0) { drained = true; break; }
     if (claimed.data.length > 1) { result.failed += claimed.data.length; continue; }
