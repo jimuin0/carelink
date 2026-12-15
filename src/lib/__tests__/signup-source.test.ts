@@ -1,5 +1,5 @@
 import { captureSignupSource, signupSourceMetadata } from '../signup-source';
-import { COOKIE_CONSENT_STORAGE_KEY } from '../cookie-consent';
+import { COOKIE_CONSENT_STORAGE_KEY, saveCookiePreferences } from '../cookie-consent';
 const key = 'carelink-campaign-v1';
 const consent = (analytics: boolean) => localStorage.setItem(COOKIE_CONSENT_STORAGE_KEY, JSON.stringify({analytics}));
 const url = '/register?utm_source=threads&utm_medium=social&utm_campaign=jp_owner';
@@ -39,4 +39,21 @@ test.each([['partner01','referral','partner'],['shop01','qr','qr'],['threads','s
     captureSignupSource();
     expect(signupSourceMetadata()).toEqual({acquisition_v1:prefix+'_'+audience});
   }
+});
+
+test.each([false, true])('分析同意の撤回を保存できない場合は未分類（削除不能 %s）', blocked => {
+  captureSignupSource();
+  expect(signupSourceMetadata()).toEqual({ acquisition_v1: 'threads_owner' });
+  const prefs = { necessary: true, analytics: false, marketing: false } as const;
+  jest.spyOn(Storage.prototype, 'setItem').mockImplementation(() => { throw Error('quota'); });
+  if (blocked) jest.spyOn(Storage.prototype, 'removeItem').mockImplementation(() => { throw Error('blocked'); });
+  expect(saveCookiePreferences(prefs)).toBe(false);
+  expect(signupSourceMetadata()).toEqual({});
+  if (!blocked) expect(localStorage.getItem(COOKIE_CONSENT_STORAGE_KEY)).toBeNull();
+  jest.restoreAllMocks();
+  captureSignupSource();
+  expect(sessionStorage.getItem(key)).toBeNull();
+  expect(saveCookiePreferences({ ...prefs, analytics: true })).toBe(true);
+  captureSignupSource();
+  expect(signupSourceMetadata()).toEqual({ acquisition_v1: 'threads_owner' });
 });
