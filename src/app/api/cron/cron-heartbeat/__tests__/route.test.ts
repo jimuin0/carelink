@@ -29,6 +29,7 @@ jest.mock('@/lib/cron-logger', () => {
 jest.mock('@/lib/alert', () => ({ alertWarning: jest.fn(), alertCaughtError: jest.fn() }));
 jest.mock('@/lib/cron-heartbeat', () => ({ getStaleCronJobs: jest.fn() }));
 jest.mock('@/lib/supabase-server', () => ({ createServiceRoleClient: jest.fn(() => ({ db: true })) }));
+jest.mock('@/lib/operator-notify', () => ({ notifyOperator: jest.fn(async () => ({ slack: true, email: false })) }));
 jest.mock('@/lib/operator-notice-outbox', () => ({
   deliverOperatorNotices: jest.fn(async () => ({ sent: 0, failed: 0 })),
   enqueueOperatorReports: jest.fn(async () => ({ submitted: 0, listingReport: 0, moderationReport: 0 })),
@@ -44,6 +45,7 @@ import { checkCronAuth } from '@/lib/cron-auth';
 import { cronError, logCronRun } from '@/lib/cron-logger';
 import { createServiceRoleClient } from '@/lib/supabase-server';
 import { deliverOperatorNotices } from '@/lib/operator-notice-outbox';
+import { notifyOperator } from '@/lib/operator-notify';
 import { alertWarning } from '@/lib/alert';
 import { getStaleCronJobs } from '@/lib/cron-heartbeat';
 import { reportInquiryBacklog, claimInquiryBacklogReport } from '@/lib/inquiry-backlog';
@@ -307,6 +309,41 @@ describe('運営への通知の送信待ち（毎回送り直す）', () => {
     (getStaleCronJobs as jest.Mock).mockResolvedValue({ stale: [], queryErrors: [] });
     (reportInquiryBacklog as jest.Mock).mockResolvedValue({ unreplied: 0, repliedOpen: 0 });
     jest.setSystemTime(new Date('2026-11-26T03:37:00Z'));
+  });
+
+  test.each([
+    ['開始時の例外', () => { throw new Error('update unavailable'); }, false],
+    ['応答なし', async () => null, false],
+    ['応答にerrorがない', async () => ({}), false],
+    ['非同期の拒否', async () => { throw new Error('update rejected'); }, false],
+    ['時間切れ', () => new Promise(() => {}), false],
+    ['送信済みの行を閉じる際の例外', () => { throw new Error('close unavailable'); }, true],
+  ] as const)('1件目の更新失敗（%s）でも2件目を送り、内訳を記録する（ON-12）', async (_label, fail, delivered) => {
+    const row = (key: string, slack: boolean) => ({
+      key, payload: { title: key, lines: [] }, slack_sent: slack, email_sent: false, email_until: null,
+    });
+    const queue = [row('first', delivered), row('second', false)];
+    const db = {
+      rpc: () => ({ abortSignal: async () => ({ data: queue.splice(0, 1), error: null }) }),
+      from: () => ({
+        update: () => ({
+          eq: (_column: string, key: string) => ({
+            abortSignal: () => key === 'first' ? fail() : Promise.resolve({ error: null }),
+          }),
+        }),
+      }),
+    };
+    (createServiceRoleClient as jest.Mock).mockReturnValueOnce(db);
+    deliverOperatorNotices.mockImplementationOnce(jest.requireActual('@/lib/operator-notice-outbox').deliverOperatorNotices);
+    const response = GET(makeRequest());
+    await jest.advanceTimersByTimeAsync(50_000);
+    await response;
+    expect(notifyOperator).toHaveBeenCalledTimes(delivered ? 1 : 2);
+    expect(notifyOperator).toHaveBeenLastCalledWith(expect.objectContaining({ title: 'second' }), expect.anything());
+    expect(logCronRun).toHaveBeenCalledWith('cron-heartbeat', delivered ? 'success' : 'error', expect.any(Date),
+      expect.objectContaining({
+        meta: expect.objectContaining({ operatorNotices: delivered ? { sent: 2, failed: 0 } : { sent: 1, failed: 1 } }),
+      }));
   });
 
   test('毎回、届いていない通知を送り、結果を meta に残す', async () => {

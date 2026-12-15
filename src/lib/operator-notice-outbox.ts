@@ -79,10 +79,15 @@ export async function enqueueOperatorReports(db: SupabaseClient, now: Date, kind
 /** 送信の印を付ける。巡回の残り時間の中でだけ待ち、付けられたかを返す */
 async function markRow(db: SupabaseClient, key: string, mark: Record<string, string>, left: () => number): Promise<boolean> {
   const ms = Math.max(1, Math.min(DB_TIMEOUT_MS, left()));
-  const done = await withDeadline(
-    db.from('operator_notices').update(mark).eq('key', key).abortSignal(AbortSignal.timeout(ms)),
-    ms, 'done').then((r) => r, () => ({ error: 'timeout' }));
-  return !done.error;
+  try {
+    const done = await withDeadline(
+      db.from('operator_notices').update(mark).eq('key', key).abortSignal(AbortSignal.timeout(ms)),
+      ms, 'done');
+    return done?.error === null;
+  } catch {
+    // 更新開始時の例外もこの行の失敗にとどめ、後続の通知と巡回結果を失わない（ON-12）。
+    return false;
+  }
 }
 
 /** PostgREST が返す UTC の時刻（…+00:00 / …Z）だけを読む。実在しない日付・ほかの形は NaN（補正された期限で送らない・ON-01） */
