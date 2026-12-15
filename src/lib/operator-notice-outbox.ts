@@ -48,7 +48,7 @@ export async function enqueueOperatorNotice(db: SupabaseClient, key: string, not
   const { error } = await withDeadline(
     db.from('operator_notices').upsert({ key, payload }, { onConflict: 'key', ignoreDuplicates: true }).abortSignal(timeout()),
     DB_TIMEOUT_MS, 'enqueue');
-  if (error) throw new Error('operator_notice_enqueue_failed');
+  if (error !== null) throw new Error('operator_notice_enqueue_failed');
 }
 
 /** 積んだ件数（その種類の分だけが 0 以上） */
@@ -64,7 +64,7 @@ export async function enqueueOperatorReports(db: SupabaseClient, now: Date, kind
   const { data, error } = await withDeadline(
     db.rpc('enqueue_operator_reports', { p_now: now.toISOString(), p_kind: kind }).abortSignal(AbortSignal.timeout(Math.max(1, timeoutMs))),
     Math.max(1, timeoutMs), 'reports');
-  if (error) throw new Error('operator_reports_failed');
+  if (error !== null) throw new Error('operator_reports_failed');
   const count = z.number().int().min(0);
   const result = z.object({ submitted: count, listingReport: count, moderationReport: count }).strict().parse(data);
   // 頼んだ種類以外の件数が入っていたら、取り違えとして失敗にする。朝の報告は1回に1件までしか積まない（Codex 指摘 ON-23）
@@ -77,13 +77,14 @@ export async function enqueueOperatorReports(db: SupabaseClient, now: Date, kind
 }
 
 /** 送信の印を付ける。巡回の残り時間の中でだけ待ち、付けられたかを返す */
-async function markRow(db: SupabaseClient, key: string, mark: Record<string, string>, left: () => number): Promise<boolean> {
+async function markRow(db: SupabaseClient, key: string, claimedAt: string, mark: Record<string, string>, left: () => number): Promise<boolean> {
   const ms = Math.max(1, Math.min(DB_TIMEOUT_MS, left()));
   try {
     const done = await withDeadline(
-      db.from('operator_notices').update(mark).eq('key', key).abortSignal(AbortSignal.timeout(ms)),
+      db.from('operator_notices').update(mark).eq('key', key)
+        .eq('claimed_at', claimedAt).select('key').abortSignal(AbortSignal.timeout(ms)),
       ms, 'done');
-    return done?.error === null;
+    return done?.error === null && Array.isArray(done.data) && done.data.length === 1 && done.data[0]?.key === key;
   } catch {
     // 更新開始時の例外もこの行の失敗にとどめ、後続の通知と巡回結果を失わない（ON-12）。
     return false;
@@ -99,7 +100,7 @@ function strictTime(text: string): number {
 }
 
 /** deferred：時間が足りず、送信待ちが残っているかもしれないまま終えた（次の回が送る。呼び出し側は error で知らせる） */
-export type DeliveryResult = { sent: number; failed: number; deferred?: true };
+export type DeliveryResult = { sent: number; failed: number; recordFailures?: number; deferred?: true };
 
 /**
  * 送信待ちを送る。DB の claim_operator_notices が、ほかの回が掴んでいない行だけを1文で「送信中」にして返す
@@ -129,7 +130,7 @@ export async function deliverOperatorNotices(db: SupabaseClient, now: Date, keys
     } catch {
       claimed = null;
     }
-    if (!claimed || claimed.error || !Array.isArray(claimed.data)) {
+    if (!claimed || claimed.error !== null || !Array.isArray(claimed.data)) {
       result.failed += 1;
       break;
     }
@@ -153,7 +154,9 @@ export async function deliverOperatorNotices(db: SupabaseClient, now: Date, keys
     if (!slackNow && !emailDue) {
       // Slack は届き済みでメールはもう送らない（期限切れ）なら、送り終えた扱いにして次の行へ（ON-27）。
       // 印を付けられなくても Slack には届いている（次の回が閉じ直す）
-      await markRow(db, row.data.key, { sent_at: new Date().toISOString() }, left);
+      if (!(await markRow(db, row.data.key, now.toISOString(), { sent_at: new Date().toISOString() }, left))) {
+        result.recordFailures = (result.recordFailures ?? 0) + 1;
+      }
       result.sent += 1;
       continue;
     }
@@ -176,7 +179,8 @@ export async function deliverOperatorNotices(db: SupabaseClient, now: Date, keys
       };
       // 印は巡回の残り時間の中でだけ待つ。付けられなければ、その経路は次の回に送り直す
       // （Slack は重なることがある。メールは鍵で1通にまとまる）
-      if (!(await markRow(db, row.data.key, mark, left))) {
+      if (!(await markRow(db, row.data.key, now.toISOString(), mark, left))) {
+        result.recordFailures = (result.recordFailures ?? 0) + 1;
         // 前にどちらかへ届いていれば、運営は知っているので失敗に数えない（ON-24）
         if (slackBefore || emailBefore) result.sent += 1; else result.failed += 1;
         continue;
