@@ -9,7 +9,7 @@ jest.mock('@/lib/operator-notify', () => ({ notifyOperator: jest.fn(async () => 
 const NOW = new Date('2026-12-12T00:07:00Z');
 const NOTICE = { title: '見出し', lines: [{ label: '店舗', value: 'A' }], adminPath: '/admin/registrations' as const };
 
-type Result = { data?: unknown; error?: unknown; reject?: boolean };
+type Result = { raw?: unknown; data?: unknown; error?: unknown; reject?: boolean };
 /** rpc・from(...).update/upsert の呼び出しを記録し、呼ばれた順に結果を返す模擬 */
 function fakeDb(results: Result[]) {
   const calls: unknown[][] = [];
@@ -17,10 +17,13 @@ function fakeDb(results: Result[]) {
   const builder = () => {
     const b: Record<string, unknown> = {};
     for (const m of ['eq', 'update', 'upsert']) b[m] = (...a: unknown[]) => { calls.push([m, ...a]); return b; };
+    b.select = (column: string) => { calls.push(['select', column]); return b; };
     b.abortSignal = (signal: unknown) => { calls.push(['abortSignal', signal instanceof AbortSignal]); return b; };
     b.then = (res: (v: unknown) => unknown, rej?: (e: unknown) => unknown) => {
       const r = results[n++] ?? {};
-      return (r.reject ? Promise.reject(new Error('aborted')) : Promise.resolve({ data: r.data ?? null, error: r.error ?? null })).then(res, rej);
+      if ('raw' in r) return Promise.resolve(r.raw).then(res, rej);
+      const key = calls.at(-2)?.[0] === 'select' ? calls.at(-4)?.[2] : undefined;
+      return (r.reject ? Promise.reject(new Error('aborted')) : Promise.resolve({ data: r.data ?? (key ? [{ key }] : null), error: r.error ?? null })).then(res, rej);
     };
     return b;
   };
@@ -176,7 +179,7 @@ describe('deliverOperatorNotices', () => {
       { data: [row('d')] }, {},
       { data: [] },
     ]);
-    expect(await deliverOperatorNotices(db, NOW)).toEqual({ sent: 1, failed: 7 });
+    expect(await deliverOperatorNotices(db, NOW)).toEqual({ recordFailures: 2, sent: 1, failed: 7 });
   });
 });
 
@@ -220,7 +223,7 @@ describe('deliverOperatorNotices（返り値を信じきらない・時間の上
   test('前に届いた行は、今回の印の書き込みに失敗しても失敗に数えない（ON-24）', async () => {
     (notifyOperator as jest.Mock).mockResolvedValueOnce({ slack: false, email: true });
     const { db } = fakeDb([{ data: [row('a', true, true)] }, { error: { message: 'x' } }, { data: [] }]);
-    expect(await deliverOperatorNotices(db, NOW)).toEqual({ sent: 1, failed: 0 });
+    expect(await deliverOperatorNotices(db, NOW)).toEqual({ recordFailures: 1, sent: 1, failed: 0 });
   });
 
   test('届いた経路は送り直さず、届いた経路の印だけを付ける。両方そろえば送信済み（ON-01）', async () => {
@@ -287,11 +290,30 @@ describe('deliverOperatorNotices（返り値を信じきらない・時間の上
     const { db } = fakeDb([{ data: [row("a")] }, { data: [] }]);
     const builderNever = db as unknown as { from: (t: string) => unknown };
     const origFrom = builderNever.from;
-    builderNever.from = () => { const b: Record<string, unknown> = {}; b.update = () => b; b.eq = () => b; b.abortSignal = () => b; b.then = () => undefined; return b; };
+    builderNever.from = () => { const b: Record<string, unknown> = {}; b.select = () => b; b.update = () => b; b.eq = () => b; b.abortSignal = () => b; b.then = () => undefined; return b; };
     const p = deliverOperatorNotices(db, NOW, undefined, 20_000);
     await jest.advanceTimersByTimeAsync(30_000);
-    expect(await p).toEqual({ sent: 0, failed: 1, deferred: true });
+    expect(await p).toEqual({ recordFailures: 1, sent: 0, failed: 1, deferred: true });
     builderNever.from = origFrom;
     jest.useRealTimers();
+  });
+});
+
+describe('通知DBの応答を検証する', () => {
+  test.each([undefined, false, 0, ''])('正常を示すnull以外は失敗 %p', async error => {
+    const raw = { error, data: [row('a')] };
+    const totals = { submitted: 0, listingReport: 0, moderationReport: 0 };
+    await expect(enqueueOperatorNotice(fakeDb([{ raw: { error } }]).db, 'a', NOTICE)).rejects.toThrow();
+    await expect(enqueueOperatorReports(fakeDb([{ raw: { data: totals, error } }]).db, NOW, 'listing')).rejects.toThrow();
+    expect(await deliverOperatorNotices(fakeDb([{ raw }]).db, NOW)).toEqual({ sent: 0, failed: 1, deferred: true });
+    expect(notifyOperator).not.toHaveBeenCalled();
+    expect(await deliverOperatorNotices(fakeDb([{ data: [row('a')] }, {}, { raw: { data: [] } }]).db, NOW)).toEqual({ sent: 1, failed: 1, deferred: true });
+  });
+  test.each([[], [null], [{ key: 'b' }], [{ key: 'a' }, { key: 'b' }], null].map(data => ({ data })))('更新結果が不正でも次を送る $data', async ({ data }) => {
+    const { db, calls } = fakeDb([{ data: [row('a')] }, { raw: { error: null, data } }, { data: [row('b')] }, {}, { data: [] }]);
+    expect(await deliverOperatorNotices(db, NOW)).toEqual({ recordFailures: 1, sent: 1, failed: 1 });
+    expect(calls).toContainEqual(['eq', 'claimed_at', NOW.toISOString()]);
+    expect(calls).toContainEqual(['select', 'key']);
+    expect(notifyOperator).toHaveBeenCalledTimes(2);
   });
 });
