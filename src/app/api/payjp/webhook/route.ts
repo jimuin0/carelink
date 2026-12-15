@@ -13,6 +13,9 @@ import { isPaymentsEnabled } from '@/lib/integration-availability';
 import { verifyPayjpWebhookToken } from '@/lib/payjp';
 import { parsePayjpEvent } from '@/lib/featured-ads-payjp';
 import { applyPayjpWebhookEvent } from '@/lib/payjp-webhook';
+import { runAfterResponse } from '@/lib/after-response';
+import { payjpOperatorNotice } from '@/lib/payjp-operator-notice';
+import { deliverOperatorNotices, enqueueOperatorNotice } from '@/lib/operator-notice-outbox';
 
 export const dynamic = 'force-dynamic';
 
@@ -27,6 +30,19 @@ export async function POST(request: Request) {
   if (!event) return NextResponse.json({ error: 'Invalid event' }, { status: 400 });
 
   const admin = createServiceRoleClient();
+  // チャージバック・支払い失敗・解約は、受信記録より先に運営への送信待ちへ積む（受信記録・反映の成否や到着順に関係なく知らせる・Codex 指摘 ON-03）。
+  // 送信待ちはイベントIDの鍵で1行だけなので、再送・並行配信でも重ねない。積めなければ 500 で再送させる。
+  const notice = payjpOperatorNotice(event);
+  if (notice) {
+    const key = `payjp:${event.id}`;
+    try {
+      await enqueueOperatorNotice(admin as never, key, notice);
+    } catch (err) {
+      return serverError('payjp-webhook-operator-notice', err, ROUTE, 'Notice enqueue failed');
+    }
+    await runAfterResponse(() => deliverOperatorNotices(admin as never, new Date(), [key]).catch(() => undefined));
+  }
+
   const { data: seen, error: seenErr } = await admin.from('payjp_webhook_events')
     .select('processed_at').eq('event_id', event.id).maybeSingle();
   if (seenErr) return serverError('payjp-webhook-log-read', seenErr, ROUTE, 'Log read failed');
@@ -37,7 +53,6 @@ export async function POST(request: Request) {
       .upsert({ event_id: event.id, event_type: event.type }, { onConflict: 'event_id', ignoreDuplicates: true });
     if (logErr) return serverError('payjp-webhook-log-insert', logErr, ROUTE, 'Log insert failed');
   }
-
   let outcome: Awaited<ReturnType<typeof applyPayjpWebhookEvent>>;
   try {
     outcome = await applyPayjpWebhookEvent(admin, event);
