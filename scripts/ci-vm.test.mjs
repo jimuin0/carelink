@@ -1,6 +1,10 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { spawnSync } from 'node:child_process';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { configProblems, runtimeProblems, startArgs } from './ci-vm.mjs';
 
 const lock = JSON.parse(readFileSync(new URL('./ci-vm.lock.json', import.meta.url), 'utf8'));
@@ -53,4 +57,65 @@ test('起動引数は Mac の資源を渡さず、イメージは digest で固�
   const args = startArgs(lock).join(' ');
   for (const value of ['--mount none', '--port-forwarder none', '--ssh-agent=false', '--ssh-config=false', '--activate=false']) assert.ok(args.includes(value));
   for (const source of Object.values(lock.images)) assert.match(source, /^[a-z.]+\/[a-z/-]+@sha256:[0-9a-f]{64}$/);
+});
+
+// 偽の colima・limactl・docker だけを置いた HOME で、起動と停止の流れを通しで確かめる（本物の VM には触れない）。
+function scenario(action, { running = false, fullCheckFrom = 99, leftover = '', identity = lock.identity, change = () => {} } = {}) {
+  const root = mkdtempSync(join(tmpdir(), 'ci-vm-'));
+  try {
+    const bin = join(root, '.local/bin');
+    mkdirSync(bin, { recursive: true });
+    const value = JSON.parse(JSON.stringify(vm()).replaceAll(home, root));
+    change(value.config);
+    const data = { vm: value, identity, leftover, fullCheckFrom, images: facts().images };
+    writeFileSync(join(root, 'data.json'), JSON.stringify(data));
+    if (running) writeFileSync(join(root, 'running'), '');
+    const fake = `#!${process.execPath}
+const fs = require('fs'), path = require('path');
+const root = ${JSON.stringify(root)}, data = JSON.parse(fs.readFileSync(root + '/data.json', 'utf8'));
+const name = path.basename(process.argv[1]), args = process.argv.slice(2), line = args.join(' ');
+fs.appendFileSync(root + '/calls', name + ' ' + line + '\\n');
+const on = fs.existsSync(root + '/running');
+if (name === 'limactl') console.log(JSON.stringify({ ...data.vm, status: on ? 'Running' : 'Stopped' }));
+else if (name === 'colima' && args[0] === 'start') fs.writeFileSync(root + '/running', '');
+else if (name === 'colima' && args[0] === 'stop') fs.rmSync(root + '/running');
+else if (name === 'colima') console.log(line.includes('/proc/mounts') ? '/dev/root / ext4 rw 0 0' : line.includes('test -e') ? 'no' : '');
+else if (line === 'context show') console.log('default');
+else if (line.includes('/default/docker.sock')) {
+  if (line.includes('ps -q')) {
+    const file = root + '/asked', count = fs.existsSync(file) ? Number(fs.readFileSync(file, 'utf8')) + 1 : 1;
+    fs.writeFileSync(file, String(count));
+    if (count >= data.fullCheckFrom) console.log('abc');
+  } else console.log(String(25 * 1024 ** 3));
+} else if (line.includes(' info ')) console.log(data.identity);
+else if (line.includes('ps -aq')) console.log(data.leftover);
+else if (line.includes('image inspect')) console.log(data.images[args.at(-1)]);
+`;
+    for (const name of ['colima', 'limactl', 'docker']) { writeFileSync(join(bin, name), fake); chmodSync(join(bin, name), 0o755); }
+    const result = spawnSync(process.execPath, [fileURLToPath(new URL('./ci-vm.mjs', import.meta.url)), action], { env: { HOME: root, PATH: '/nonexistent' }, encoding: 'utf8' });
+    const calls = existsSync(join(root, 'calls')) ? readFileSync(join(root, 'calls'), 'utf8') : '';
+    return { status: result.status, text: result.stdout + result.stderr, started: calls.includes('colima start'), running: existsSync(join(root, 'running')) };
+  } finally { rmSync(root, { recursive: true, force: true }); }
+}
+
+test('起動は、条件を満たすときだけ行い、外れたら自分の VM を止める', () => {
+  const ok = scenario('start');
+  assert.deepEqual([ok.status, ok.started, ok.running], [0, true, true], ok.text);
+  for (const [name, options, started] of [
+    ['先に全体検査が動いている', { fullCheckFrom: 1 }, false],
+    ['起動中に全体検査が始まった', { fullCheckFrom: 2 }, true],
+    ['共有の設定がある', { change: config => { config.mounts = [{ location: '~' }]; } }, false],
+    ['識別情報が違う', { identity: 'colima-other 0' }, true],
+  ]) {
+    const result = scenario('start', options);
+    assert.deepEqual([result.status, result.started, result.running], [75, started, false], `${name}: ${result.text}`);
+  }
+});
+
+test('停止は、残りが無いときだけ行う', () => {
+  const ok = scenario('stop', { running: true });
+  assert.deepEqual([ok.status, ok.running], [0, false], ok.text);
+  const held = scenario('stop', { running: true, leftover: 'abc' });
+  assert.deepEqual([held.status, held.running], [75, true], held.text);
+  assert.equal(scenario('unknown').status, 64);
 });

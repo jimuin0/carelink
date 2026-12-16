@@ -97,30 +97,36 @@ function otherFullCheckRunning() {
 }
 
 function boot() {
-  if (otherFullCheckRunning()) throw new Held('他案件の全体検査が動いています。終わってから始めてください');
   const before = context();
   execFileSync('colima', startArgs(lock), { env, stdio: 'inherit', timeout: 900000 });
   if (context() !== before) throw new Held('Mac の Docker の選択が変わりました');
+  // 起動には十数秒かかる。その間に始まった全体検査があれば、こちらが譲る。
+  if (otherFullCheckRunning()) throw new Held('起動中に他案件の全体検査が始まりました。終わってから始めてください');
 }
+
+// 起動した直後の取り消し。試験はまだ始まっておらず、前回の残りと台帳は停止しても次回の回収まで保たれる。
+const halt = () => execFileSync('colima', ['stop', '--profile', lock.profile], { env, stdio: 'inherit', timeout: 180000 });
 
 function shutdown() {
   if (listed()?.status !== 'Running') return;
   if (docker('ps', '-aq')) throw new Held('VM に試験用コンテナが残っています。db-test --carelink-vm recover で照合してください');
   const ledger = join(homedir(), 'Projects/carelink/work/db-test-v1');
   if (existsSync(ledger) && readdirSync(ledger).some(name => /\.(stack|lease|pending)$/.test(name))) throw new Held('回収を確認できていない記録があります');
-  execFileSync('colima', ['stop', '--profile', lock.profile], { env, stdio: 'inherit', timeout: 180000 });
+  halt();
 }
 
 function start() {
   const vm = listed();
   if (!vm) throw new Held('専用VMがありません。create で新設してください');
   hold(configProblems(vm, lock, homedir()));
-  if (vm.status !== 'Running') boot();
-  try { check(); } catch (error) { shutdown(); throw error; }
+  if (vm.status === 'Running') { check(); return; }
+  if (otherFullCheckRunning()) throw new Held('他案件の全体検査が動いています。終わってから始めてください');
+  try { boot(); check(); } catch (error) { if (listed()?.status === 'Running') halt(); throw error; }
 }
 
 function create() {
   if (listed() || existsSync(join(homedir(), '.colima', lock.profile))) throw new Held('同じ名前のVMが既にあります。重複して作りません');
+  if (otherFullCheckRunning()) throw new Held('他案件の全体検査が動いています。終わってから始めてください');
   boot();
   hold(configProblems(listed(), lock, homedir()));
   for (const [tag, source] of Object.entries(lock.images)) {
@@ -135,7 +141,7 @@ function create() {
 function main() {
   const actions = { check: () => console.log(`専用VMの照合: 一致（${check()}）`), start, stop: shutdown, create };
   const action = actions[process.argv[2]];
-  if (process.platform !== 'darwin' || process.argv.length !== 3 || !action) {
+  if (process.argv.length !== 3 || !action) {
     console.error('usage: node scripts/ci-vm.mjs check|start|stop|create（Mac のみ）');
     process.exit(64);
   }
