@@ -165,3 +165,17 @@ test.each([
 ])('document deferral lookup failures fail closed %#', async result => {
   deferrals.in.mockResolvedValue(result); expect(await readRegistrationList(db, {})).toEqual({ state: 'unavailable' });
 });
+
+test.each(['ok','none','missing','bad','readError','approvalError','invalidApproval'])('公開状態と書類確認記録を照合 %s', async mode => {
+  chain.limit.mockResolvedValue({ data: [{ ...row, claimed_facility_id: id, status: 'pending' }], error: null });
+  const read = (data: unknown, fail: boolean) => ({ select: () => ({ in: async () => ({ data, error: fail ? {} : null }) }) });
+  const fake = { from: (table: string) => {
+    if (table === 'facility_profiles') return read(mode === 'missing' ? [] : [{ id, status: mode === 'bad' ? '?' : 'published' }], mode === 'readError');
+    if (table === 'listing_verification_approvals') return read(mode === 'none' ? [] : [{ facility_id: mode === 'invalidApproval' ? '?' : id }], mode === 'approvalError');
+    return from(table);
+  } } as unknown as typeof db;
+  const result = await readRegistrationList(fake, {});
+  if (mode === 'ok' || mode === 'none') {
+    expect(result).toMatchObject({ state: 'confirmed', salons: [{ status: 'pending', listing: { status: 'published', reviewed: mode === 'ok' } }] });
+  } else expect(result).toEqual({ state: 'unavailable' });
+});

@@ -26,7 +26,7 @@ export async function readRegistrationList(db: ReturnType<typeof createServiceRo
     if (input.cursor) query = query.or(registrationCursorFilter(input.cursor));
     const result = await query.limit(51);
     // 印が条件どおりでない行が 1 件でも返れば、取りこぼしを疑って一覧ごと失敗にする。
-    const baseRow = registrationListRow.omit({ classification: true, classification_revision: true, hidden: true, approval_notice: true, documents_deferred: true })
+    const baseRow = registrationListRow.omit({ listing: true, classification: true, classification_revision: true, hidden: true, approval_notice: true, documents_deferred: true })
       .extend({ hidden_mark: hiddenOnly ? z.object({ hidden: z.literal(true) }).strict() : z.null() });
     const rows = z.array(baseRow).max(51).safeParse(result.data);
     if (result.error !== null || !rows.success) return { state: 'unavailable' as const };
@@ -68,7 +68,22 @@ export async function readRegistrationList(db: ReturnType<typeof createServiceRo
     const parsedDeferrals = z.array(z.object({ salon_id: z.uuid(), deferred: z.boolean() }).strict()).max(50).safeParse(deferrals.data);
     if (deferrals.error !== null || !parsedDeferrals.success) return { state: 'unavailable' as const };
     const deferredIds = new Set(parsedDeferrals.data.filter(row => row.deferred).map(row => row.salon_id));
-    const salons = page.map(row => ({ ...row, classification: index.get(row.id)?.classification ?? null,
+    const ids = [...new Set(page.flatMap(row => row.claimed_facility_id ? [row.claimed_facility_id] : []))];
+    const listings = new Map<string, z.infer<typeof registrationListRow>['listing']>();
+    if (ids.length) {
+      const [profiles, approvals] = await Promise.all([
+        db.from('facility_profiles').select('id,status').in('id', ids),
+        db.from('listing_verification_approvals').select('facility_id').in('facility_id', ids),
+      ]);
+      const shops = z.array(z.object({ id: z.uuid(), status: z.enum(['draft','published','suspended']) }).strict()).max(50).safeParse(profiles.data);
+      const records = z.array(z.object({ facility_id: z.uuid() }).strict()).max(50).safeParse(approvals.data);
+      if (profiles.error || approvals.error || !shops.success || !records.success) return { state: 'unavailable' as const };
+      const reviewed = new Set(records.data.map(record => record.facility_id));
+      for (const shop of shops.data) listings.set(shop.id, { status: shop.status, reviewed: reviewed.has(shop.id) });
+      if (ids.some(id => !listings.has(id))) return { state: 'unavailable' as const };
+    }
+    const salons = page.map(row => ({ ...row,
+      listing: listings.get(row.claimed_facility_id ?? ''), classification: index.get(row.id)?.classification ?? null,
       classification_revision: index.get(row.id)?.revision ?? 0, hidden: hiddenOnly,
       approval_notice: noticeState(row.id), documents_deferred: deferredIds.has(row.id) }));
     let nextCursor: RegistrationCursor | null = null;
