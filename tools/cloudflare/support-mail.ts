@@ -93,6 +93,24 @@ function slackSafe(text: string): string {
   return text.replace(/[\r\n\t]+/g, ' ').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').trim();
 }
 
+// From は送信者が申告する欄。配送用の message.from や返信先とは区別する。
+function senderAddress(headers: Headers): string {
+  const raw = headers.get('from')?.trim() ?? '';
+  const unknown = '（Gmailで確認）';
+  if (!raw || raw.length > 4096 || /[\r\n]/.test(raw)) return unknown;
+  const bracket = /^(?:"(?:[^"\\]|\\.)*"|[^"<>,;:@()]*?)\s*<([^<>]+)>$/.exec(raw);
+  const address = (bracket?.[1] ?? raw).trim();
+  if (address.length > 254) return unknown;
+  const parts = address.split('@');
+  if (parts.length !== 2) return unknown;
+  const [local, domain] = parts;
+  if (!local || local.length > 64 || local.startsWith('.') || local.endsWith('.') || local.includes('..')) return unknown;
+  if (!/^[a-zA-Z0-9.!#$%&'*+\/=?^_`{|}~-]+$/.test(local)) return unknown;
+  const labels = domain.split('.');
+  return labels.length >= 2 && labels.every(label => /^[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?$/.test(label))
+    ? address : unknown;
+}
+
 export function supportMailText(message: Pick<InboundMail, 'from' | 'headers'>, now: Date): string {
   const rawSubject = message.headers.get('subject');
   const subject = rawSubject === null ? '（件名なし）' : decodeMimeHeader(rawSubject) ?? '（件名を読めませんでした）';
@@ -102,7 +120,7 @@ export function supportMailText(message: Pick<InboundMail, 'from' | 'headers'>, 
   }).format(now);
   return [
     ':envelope: support@carelink-jp.com にメールが届きました',
-    `差出人：${slackSafe(message.from)}`,
+    `差出人：${slackSafe(senderAddress(message.headers))}`,
     `件名：${slackSafe(shortSubject) || '（件名なし）'}`,
     `受信：${received}`,
     '本文と返信は運営の Gmail で確認してください。',
