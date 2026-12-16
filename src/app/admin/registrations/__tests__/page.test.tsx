@@ -451,3 +451,13 @@ describe('テスト用の申込の削除', () => {
     expect(await screen.findByText('削除の結果を確認できません。一覧を再読み込みしてください。')).toBeVisible();
   });
 });
+
+test.each([true, false])('公開済み店舗を再申込に誘導せず、確認記録の有無を明示する %s', async reviewed => {
+  mockFetch.mockResolvedValueOnce(response({ salons: [{ ...row, claimed_facility_id: id, listing: { status: 'published', reviewed } }], nextCursor: null }));
+  render(<Page />);
+  expect(await screen.findByText('公開中')).toBeVisible();
+  expect(screen.getByText(/再申込は不要/)).toHaveTextContent(reviewed ? '書類の確認記録があります' : '書類の確認記録がありません');
+  fireEvent.click(screen.getByRole('button', { name: '承認' }));
+  expect(await screen.findByText(/確認メールが自動送信/)).toBeVisible();
+  expect(mockFetch).toHaveBeenCalledTimes(1);
+});

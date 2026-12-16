@@ -33,6 +33,11 @@ export const registrationListRow = z.object({
   approval_notice: z.enum(['none', 'queued', 'sent', 'uncertain', 'failed']),
   // 「書類は後から」：付いている申込から作られた店舗は、書類の確認前でも公開できる。
   documents_deferred: z.boolean(),
+  // 過去の書類確認記録と現在の公開状態は別。書類の有効性は個別の確認画面で判定する。
+  listing: z.object({
+    status: z.enum(['draft','published','suspended']),
+    reviewed: z.boolean(),
+  }).strict().optional(),
 }).strict();
 export const registrationListResponse = z.object({
   salons: z.array(registrationListRow).max(50), nextCursor: registrationCursor.nullable(),

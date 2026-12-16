@@ -1,5 +1,6 @@
 import app from 'vinext/server/fetch-handler';
 import { consumeLineSupport } from './line-support-consumer';
+import { handleSupportMail, type InboundMail, type SupportMailEnv } from './support-mail';
 export * from 'vinext/server/fetch-handler';
 
 // Match the app's WebP preference without asking a WebP-incapable browser to
@@ -35,6 +36,10 @@ export default {
   ...app,
   async queue(batch:Parameters<typeof consumeLineSupport>[0],env:{CRON_SECRET?:string},ctx:unknown){
     await consumeLineSupport(batch,env,ctx,(request,bindings,context)=>app.fetch(request,bindings,context));
+  },
+  // support@ に届いたメール：Gmail へ転送してから Slack に知らせる（./support-mail.ts）
+  async email(message: InboundMail, env: SupportMailEnv, ctx: { waitUntil(promise: Promise<unknown>): void }) {
+    await handleSupportMail(message, env, ctx);
   },
   async fetch(request: Request, env: unknown, ctx: unknown) {
     // Local HTTP emulation has no public TLS endpoint. Production bindings keep
