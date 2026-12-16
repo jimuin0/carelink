@@ -18,13 +18,28 @@ export function fixtureInput(body) {
   return body;
 }
 
+// 許可する形だけを通す。後ろに足した引数で隔離を上書きする形（--network host、--volume= など）も拒否する。
+export function launchAllowed(args, env, platform) {
+  if (platform !== 'linux' || env.CI !== 'true' || env.GITHUB_ACTIONS !== 'true' ||
+      env.RUNNER_ENVIRONMENT !== 'github-hosted' ||
+      env.NEXT_PUBLIC_SUPABASE_URL !== 'http://127.0.0.1:54321' || !env.GITHUB_WORKSPACE ||
+      args.slice(0,6).join(' ') !== 'run --rm --network none --ipc private') return false;
+  let at = 6, mounts = 0;
+  for (; args[at]?.startsWith('-'); at++) {
+    if (args[at] === '--shm-size=1g') continue;
+    const value = args[at+1] ?? '';
+    const ok = { '--user': /^[1-9]\d*:\d+$/.test(value), '-e': /^[A-Z_0-9]+(=\/tmp)?$/.test(value),
+      '-w': value === env.GITHUB_WORKSPACE, '-v': value === `${env.GITHUB_WORKSPACE}:${env.GITHUB_WORKSPACE}` && ++mounts === 1 }[args[at]];
+    if (!ok) return false;
+    at++;
+  }
+  return mounts === 1 && args.includes('--user') && /^mcr\.microsoft\.com\/playwright:v[\d.]+-noble(@sha256:[a-f0-9]{64})?$/.test(args[at] ?? '') &&
+    args.slice(at+1).join(' ') === 'node scripts/run-ci-e2e.mjs';
+}
+
 async function main() {
   const args = process.argv.slice(2);
-  if (process.env.CI !== 'true' || process.env.GITHUB_ACTIONS !== 'true' ||
-      process.platform !== 'linux' || process.env.NEXT_PUBLIC_SUPABASE_URL !== 'http://127.0.0.1:54321' ||
-      args.slice(0,6).join(' ') !== 'run --rm --network none --ipc private' ||
-      args.at(-1) !== 'scripts/run-ci-e2e.mjs') throw Error('CI only');
-  if (args.filter(a=>a==='-v').length!==1 || args.some(a=>/docker\.sock|^--(?:privileged|mount|pid|volumes-from)/.test(a))) throw Error('Unexpected mount');
+  if (!launchAllowed(args, process.env, process.platform)) throw Error('CI only');
   const env = { PATH: '/usr/bin:/bin', DOCKER_HOST: 'unix:///var/run/docker.sock' };
   const local = (...argv) => execFileSync('/usr/bin/docker', argv, {env,encoding:'utf8',timeout:15000}).trim();
   const rows = local('ps','--no-trunc','--filter','label=com.docker.compose.project=carelink','--format','{{.ID}} {{.Names}}').split('\n');
