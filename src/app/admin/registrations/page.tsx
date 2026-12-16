@@ -280,6 +280,12 @@ export default function AdminRegistrationsPage() {
     if (salon.status === 'rejected') return salon.claimed_facility_id
       ? '却下済みです。この申込から作られた店舗は公開できません（すでに公開中の場合は、非公開になるまで公開が続きます）。'
       : '却下済みです。この申込からは店舗を作れません。';
+    if (salon.listing?.status === 'published') {
+      const evidence = salon.listing.reviewed ? '書類の確認記録があります。' : '書類の確認記録がありません。提出状況を確認してください。';
+      return evidence + (salon.status === 'pending' ? '申込は未承認です。再申込は不要です。承認前に個別の返信状況も確認してください。' : '');
+    }
+    if (salon.listing?.status === 'suspended') return '休止中です。再開の意向を確認してください。';
+    if (salon.listing?.reviewed) return '書類の確認記録があります。公開条件と書類の有効性を確認してください。';
     if (salon.claimed_facility_id) return salon.documents_deferred
       ? '申込者が店舗を作成済みです。「書類は後から」なので、営業時間などが揃えば書類の確認前でも公開できます。書類が届いたら、下の書類確認で確認してください。'
       : '申込者が店舗を作成済みです。下の書類確認で、提出された書類を確認してください（確認して記録すると、条件が揃っていれば公開されます）。';
@@ -369,7 +375,8 @@ export default function AdminRegistrationsPage() {
                 <div className="flex flex-wrap items-start justify-between gap-3">
                   <div className="min-w-0">
                     <div className="flex flex-wrap items-center gap-2 mb-1">
-                      <span className={`text-xs px-2 py-0.5 rounded-full ${st.cls}`}>{st.text}</span>
+                      <span className={`text-xs px-2 py-0.5 rounded-full ${st.cls}`}>{salon.listing ? '申込：' : ''}{st.text}</span>
+                      {salon.listing && <strong>{({ published: '公開中', draft: '下書き', suspended: '休止中' })[salon.listing.status]}</strong>}
                       <span className="text-xs text-gray-500">
                         受付 {salon.created_at ? new Date(salon.created_at).toLocaleDateString('ja-JP') : '日時未設定'}
                       </span>
@@ -378,7 +385,7 @@ export default function AdminRegistrationsPage() {
                     </div>
                     <p className="text-lg font-bold break-words">{salon.name}</p>
                     <p className="text-sm mt-1"><span className="font-bold">次にすること：</span>{nextStep(salon)}</p>
-                    <p className="text-xs">{salon.claimed_facility_id ? '店舗作成済み（公開状態は書類確認の欄で確認）' : salon.claimed_at ? '旧形式の取り込み記録あり・要照合' : '店舗作成前'}</p>
+                    <p className="text-xs">{salon.listing ? '一覧取得時点の状態です。書類確認後は一覧を再読み込みしてください。' : salon.claimed_facility_id ? '店舗作成済み（公開状態は書類確認の欄で確認）' : salon.claimed_at ? '旧形式の取り込み記録あり・要照合' : '店舗作成前'}</p>
                     <p className="text-xs text-gray-500 mt-1 break-all">{salon.email}{salon.phone ? ` / ${salon.phone}` : ''}</p>
                     <p className="text-xs text-gray-500 break-all">受付番号：{salon.id}</p>
                   </div>
@@ -434,7 +441,9 @@ export default function AdminRegistrationsPage() {
         open={confirmApproveSalon !== null}
         title="申込を承認"
         message={confirmApproveSalon?.source === 'register'
-          ? `${confirmApproveSalon.name}を承認しますか？申込者（${confirmApproveSalon.email}）へ、続きの手順を案内するメールが送られます（15分以内・同じ申込には1回だけ）。承認だけでは公開されません。${confirmApproveSalon.documents_deferred ? '' : 'すでにやりとりを進めていた店舗なら、先に「書類は後からにする」を付けてから承認してください（メールの案内が「書類は公開後に提出」になります）。'}`
+          ? confirmApproveSalon.listing?.status === 'published'
+            ? `${confirmApproveSalon.name}は公開中です。承認すると申込者に確認メールが自動送信されます。個別の返信と重複しないか確認しましたか？`
+            : `${confirmApproveSalon.name}を承認しますか？申込者（${confirmApproveSalon.email}）へ、続きの手順を案内するメールが送られます（15分以内・同じ申込には1回だけ）。承認だけでは公開されません。${confirmApproveSalon.documents_deferred ? '' : 'すでにやりとりを進めていた店舗なら、先に「書類は後からにする」を付けてから承認してください（メールの案内が「書類は公開後に提出」になります）。'}`
           : `${confirmApproveSalon?.name}を承認しますか？この申込は掲載申込フォーム以外からのため、メールは送られません。承認だけでは公開されません。`}
         confirmLabel="承認する"
         onConfirm={doApprove}
