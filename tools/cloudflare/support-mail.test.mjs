@@ -10,8 +10,8 @@ runInNewContext(transpileModule(source, { compilerOptions: { module: ModuleKind.
   { exports: m, Headers, Response, TextDecoder, Intl, atob, btoa, AbortSignal, setTimeout, Uint8Array, String, console: { error: (x) => errors.push(x) } });
 const env = { SUPPORT_MAIL_FORWARD_TO: 'ops@example.invalid', SLACK_BOT_TOKEN: 'xoxb-test', SLACK_DEFAULT_CHANNEL: 'C0TEST' };
 const NOW = new Date('2026-12-08T14:06:00Z');
-const mail = (subject, log = []) => ({ from: 'shop@example.invalid', to: 'support@carelink-jp.com',
-  headers: new Headers(subject === undefined ? {} : { subject }), forward: async (to) => { log.push(['forward', to]); } });
+const mail = (subject, log = []) => ({ from: 'bounce@send.example.invalid', to: 'support@carelink-jp.com',
+  headers: new Headers({ from: 'Shop <shop@example.invalid>', ...(subject === undefined ? {} : { subject }) }), forward: async (to) => { log.push(['forward', to]); } });
 const slackOk = () => new Response(JSON.stringify({ ok: true, ts: '1700000000.000100' }));
 const noWait = async () => {};
 
@@ -136,4 +136,24 @@ test('手動の配信も秘密値の登録を先に確かめる（転送先の�
   assert.ok(main.indexOf('check-worker-secrets.mjs') > 0 && main.indexOf('check-worker-secrets.mjs') < main.indexOf("'build:vinext'"));
   const names = JSON.parse(readFileSync(new URL('./required-worker-secrets.json', import.meta.url), 'utf8')).names;
   assert.ok(names.includes('SUPPORT_MAIL_FORWARD_TO'));
+});
+
+test('配送元・返信先・表示名を除き From のアドレスだけを通知する', () => {
+  for (const value of ['a+b@example.invalid', '"Alias, x@other.invalid" <a+b@example.invalid>', '=?UTF-8?B?44GC?= <a+b@example.invalid>']) {
+    const msg = mail('test');
+    msg.headers.set('From', value);
+    msg.headers.set('Reply-To', 'x@other.invalid');
+    const text = m.supportMailText(msg, NOW);
+    assert.equal(text.split('\n')[1], '差出人：a+b@example.invalid');
+    assert.doesNotMatch(text, /bounce|other.invalid/);
+  }
+});
+
+test('From が欠落・複数・不正の場合は配送元を差出人として表示しない', () => {
+  for (const value of [null, '', 'a@example.invalid, b@example.invalid', 'a@example.invalid, B <b@example.invalid>', '<!channel>', 'a..b@example.invalid', 'a@-example.invalid']) {
+    const msg = mail('test');
+    if (value === null) msg.headers.delete('From');
+    else msg.headers.set('From', value);
+    assert.equal(m.supportMailText(msg, NOW).split('\n')[1], '差出人：（Gmailで確認）');
+  }
 });
