@@ -1,6 +1,10 @@
 """Real PG17 job-application write races in a disposable database only."""
 import json, os, queue, subprocess, sys, threading, time
 
+from disposable_db_guard import require_disposable_database
+
+require_disposable_database()
+
 LOCAL = sys.argv[1:] == ['--local-shadow']
 if LOCAL:
     assert os.environ.get('PGHOST','localhost') in ('localhost','127.0.0.1')

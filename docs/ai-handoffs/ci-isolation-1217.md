@@ -1,0 +1,61 @@
+# CareLink 試験環境の隔離：危険な起動経路の封鎖（2026-12-17）
+
+- 依頼：2026-12-17 神原本人「Mac共有メモリ枯渇の恒久対策・Supabase隔離環境・個別CI移行依頼」「修正を進めて」。
+- 作業場所：`worktrees/ci-isolation-1217`、ブランチ `claude/ci-isolation-1217`。比較元 origin/main `7328cfdb`。
+- 前身：`ci-ipc-1215`・`ci-private-e2e-1215`・`ci-vm-1216`（候補 `1a7f96e3`、未反映）に最新の main を取り込んだ。当時の独立検査の省略は、この変更には流用しない。
+
+## 合格基準
+
+1. Mac・自己ホストランナー・共有 Docker・別ホスト指定・外部経路ありでは、DB や Docker に触る検査と E2E が、触る前に止まる。環境変数の偽装では通らない。
+2. GitHub hosted の Linux と、共通 `db-test` の隔離コンテナでは従来どおり動く。検査件数・期待値・スキップ条件を緩めない。E2E は 82ファイル546件のまま。
+3. E2E の CI コンテナにホストのネットワーク・IPC・Docker ソケットを渡さない。
+4. 専用VMは固定条件（識別・資源・共有なし・イメージの digest）と照合できたときだけ使う。確かめられなければ終了コード 75。
+5. 実データ・秘密値・本番・外部送信に触れない。VM・台帳・共有メモリを自動で消さない。
+
+## 変更の概要
+
+- 共通の入口確認 `scripts/disposable-db-guard.mjs`・`scripts/disposable_db_guard.py` を、DB・Docker を使う手動検査、`gen-schema-fingerprint.sh`、psql を使う Jest に配線。
+- `playwright.config.ts`：GitHub hosted か専用VM以外では開始しない（`--list` のみ可）。
+- `scripts/ci-vm.mjs`・`ci-vm.lock.json`：専用VMの照合・起動・停止・新設。
+- 前身の候補：`ci.yml` の E2E を `--network none --ipc private`・ソケットなしへ。E2E からの `docker exec` を廃止。`test-review-count-private-local.sh` の Mac での initdb を `db-test run` へ。
+- `ci.yml` の静的検査に隔離の拒否試験を追加。README のローカル `supabase start` 手順を隔離環境の案内へ変更。手順書 `docs/ci-vm.md`。
+
+## 必須の試験
+
+- 必須の試験：`npx jest src/__tests__/disposable-db-guard.test.ts src/__tests__/salon-intent-fixture-guard.test.ts src/__tests__/salon-storage-upgrade-guard.test.ts src/__tests__/concurrency-scripts-no-fixed-home.test.ts`
+- 必須の試験：`node --test scripts/ci-vm.test.mjs scripts/ci-isolation.test.mjs scripts/local-docker-host.test.mjs`
+- 必須の試験：`npm run lint`
+- 必須の試験：`npx tsc --noEmit`
+
+検査では実 DB・initdb・Docker・Colima・専用VM・外部通信を使わない。
+
+## 自己検証（Mac、2026-12-17）
+
+| 検査 | 結果 |
+|---|---|
+| `npm run test:coverage:ci` | 928ファイル 20,046件合格、分岐100%の条件を満たし終了0 |
+| `npm run lint`・`lint:debt`・`npx tsc --noEmit` | 合格（負債0件） |
+| `node --test`（CI の静的検査と同じ一式） | 合格 |
+| `npm audit --audit-level=moderate` | 脆弱性0件 |
+| gitleaks（ステージ済み差分） | 検出なし |
+| `npx playwright test --list` | 82ファイル546件（増減なし） |
+| 入口確認を外した対照 | 偽の psql が呼ばれて試験が失敗（検出できる） |
+| 隔離コンテナ（`db-test run`）での許可側 | 許可。PGSERVICE・別ホスト・不完全な GITHUB_ACTIONS は拒否 |
+
+専用VMの実地確認（識別 `178f53b2-…`、`ci-vm.mjs start` で起動）
+
+| 確認 | 結果 |
+|---|---|
+| 隔離（stack-check） | 合格。残りはコンテナ0・ネットワーク0・ボリューム0 |
+| Ctrl+C・SIGTERM・親の SIGKILL | 監視役が回収 |
+| 監視役の SIGKILL・両方の SIGKILL | 残って台帳も残る → `recover` で回収 |
+| auth だけ・db だけの停止 | 試験は終了75、回収済み |
+| VM の強制停止 | 試験は終了75、台帳が残り、停止中の開始も拒否 |
+| 無関係なコンテナ・ネットワーク | どの場合も残る |
+| Mac の共有メモリ | 前後とも 3/32 |
+
+## 未了
+
+- VM 強制停止後の再起動と回収（他案件の25GiB全体検査の終了待ち）。
+- 専用VMでの契約試験・E2E。共通 `carelink_stack.py` は `1a7f96e3` に固定されており、このブランチの SHA で実行するには統括担当の更新が要る。
+- GitHub Actions の正式 CI（push・PR の作成が必要）。

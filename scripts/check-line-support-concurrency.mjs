@@ -1,6 +1,8 @@
 // Real lock-contention acceptance; synthetic rows in the disposable CI database only.
 import assert from 'node:assert/strict';
 import {execFileSync,spawn} from 'node:child_process';
+import { requireDisposableDatabase } from './disposable-db-guard.mjs';
+requireDisposableDatabase();
 assert.equal(process.env.CI,'true');assert.equal(process.env.GITHUB_ACTIONS,'true');
 assert.ok(['localhost','127.0.0.1'].includes(process.env.PGHOST));assert.equal(process.env.PGPORT,'5432');
 assert.equal(process.env.PGUSER,'postgres');assert.ok(process.env.PGPASSWORD);

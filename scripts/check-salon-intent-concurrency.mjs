@@ -1,6 +1,7 @@
 // Restricted to GitHub ephemeral PG17 or the explicit local shadow container. Never use
 // this as a production probe: it creates synthetic receipts and outbox rows.
 import { execFileSync, spawn } from 'node:child_process';
+import { disposableDatabaseProblem } from './disposable-db-guard.mjs';
 import { requireDedicatedDockerHost } from './local-docker-host.mjs';
 
 const localDocker = process.argv[2] === '--local-docker-shadow';
@@ -32,6 +33,7 @@ async function main() {
     }
     dbEnv = { PATH: process.env.PATH, PGHOST:'127.0.0.1',PGPORT:'5432',PGUSER:'postgres',PGPASSWORD:process.env.PGPASSWORD,PGSSLMODE:'disable' };
   }
+  if (disposableDatabaseProblem()) throw new Error('isolated disposable database required');
   execFileSync(binary, args, { env: dbEnv, encoding: 'utf8', input: `
 BEGIN;
 DO $$ BEGIN

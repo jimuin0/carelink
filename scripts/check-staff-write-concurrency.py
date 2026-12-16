@@ -1,6 +1,10 @@
 """Real PG17 staff profile/assignment races in a disposable database only."""
 import json, os, queue, subprocess, sys, threading, time
 
+from disposable_db_guard import require_disposable_database
+
+require_disposable_database()
+
 LOCAL = sys.argv[1:] == ['--local-shadow']
 if LOCAL:
     # ローカルでも接続先がこの端末であることを確かめる（DB 名だけでは別ホストの同名 DB を止められない）

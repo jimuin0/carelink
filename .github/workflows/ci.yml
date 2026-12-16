@@ -34,6 +34,9 @@ jobs:
       # CLAUDE.md「Vercelの固定Node.jsランタイム」が確認手段として挙げているが、CI で走っていなかった。
       - name: Runtime public-config base helper contract
         run: node --test scripts/build-runtime-config-base.test.mjs
+      # 試験環境の隔離（専用VMの設定、E2E コンテナ、接続先 Docker）の拒否条件。
+      - name: Test environment isolation contract
+        run: node --test scripts/ci-vm.test.mjs scripts/ci-isolation.test.mjs scripts/local-docker-host.test.mjs
       - name: Verify admin schedule export against cron registry
         run: |
           node --test scripts/export-admin-schedules.test.mjs

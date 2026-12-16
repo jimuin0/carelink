@@ -1,4 +1,13 @@
 import { defineConfig, devices } from '@playwright/test';
+import { managedVM } from './scripts/managed-vm.cjs';
+
+// E2E は DB へ合成データを書くため、GitHub hosted の Linux か、共通 db-test が所有を確かめた
+// 専用VMの中でだけ実行する。Mac では始めない（試験を実行しない --list の一覧だけは使える）。
+const hostedCI = process.platform === 'linux' && process.env.CI === 'true' && process.env.GITHUB_ACTIONS === 'true'
+  && (process.env.RUNNER_ENVIRONMENT ?? 'github-hosted') === 'github-hosted';
+if (!hostedCI && !managedVM() && !process.argv.includes('--list')) {
+  throw new Error('E2E は隔離環境でだけ実行できます（Mac では ~/.agents/bin/db-test --carelink-vm stack-e2e を使う）');
+}
 
 /**
  * CareLink E2Eテスト設定

@@ -2,6 +2,8 @@
 import assert from 'node:assert/strict';
 import { execFileSync, spawn } from 'node:child_process';
 import { requireDedicatedDockerHost } from './local-docker-host.mjs';
+import { requireDisposableDatabase } from './disposable-db-guard.mjs';
+requireDisposableDatabase();
 const shadowDocker = process.argv[2] === '--local-docker-shadow';
 const localDocker = shadowDocker || process.argv[2] === '--local-docker';
 const database = localDocker && !shadowDocker ? 'postgres' : 'carelink_shadow';
