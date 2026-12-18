@@ -2,6 +2,8 @@
 import assert from 'node:assert/strict';
 import { execFileSync, spawn } from 'node:child_process';
 import { readFileSync } from 'node:fs';
+import { requireDisposableDatabase } from './disposable-db-guard.mjs';
+requireDisposableDatabase();
 const local = process.argv[2] === '--local-docker';
 const database = local ? 'postgres' : 'carelink_shadow';
 const prefix = `coupon-race-${Date.now().toString(36)}-${process.pid}`;

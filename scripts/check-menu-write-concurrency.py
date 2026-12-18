@@ -1,6 +1,10 @@
 """Real PG17 menu authority/photo/revision races in a disposable database only."""
 import json, os, queue, subprocess, sys, threading, time
 
+from disposable_db_guard import require_disposable_database
+
+require_disposable_database()
+
 LOCAL = sys.argv[1:] == ['--local-shadow']
 if not LOCAL:
     assert sys.argv[1:] == [] and os.environ.get('GITHUB_ACTIONS') == 'true' and os.environ.get('CI') == 'true'

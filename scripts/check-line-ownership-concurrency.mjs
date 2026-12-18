@@ -1,6 +1,8 @@
 // Observe actual PostgreSQL lock contention using only disposable synthetic rows.
 import assert from 'node:assert/strict';
 import { execFileSync, spawn } from 'node:child_process';
+import { requireDisposableDatabase } from './disposable-db-guard.mjs';
+requireDisposableDatabase();
 const authShadow = process.argv[2] === '--local-auth-shadow';
 const shadowDocker = process.argv[2] === '--local-docker-shadow';
 const local = authShadow || shadowDocker || false;

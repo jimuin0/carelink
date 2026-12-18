@@ -33,6 +33,7 @@ function fixture(env: Record<string, string>) {
       if (name === 'node:crypto') return { randomUUID: () => 'synthetic-id' };
       if (name === './synthetic-salon-history') return { seedSyntheticSalonHistory: () => { throw new Error('History seed must not execute in suite guard'); } };
       if (name === '../src/lib/constants') return { businessTypes };
+      if (name === '../scripts/managed-vm.cjs') return { managedVM: () => false };
       throw new Error('unexpected fixture import');
     },
   });

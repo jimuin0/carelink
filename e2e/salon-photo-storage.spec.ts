@@ -1,3 +1,4 @@
+import { managedVM } from '../scripts/managed-vm.cjs';
 import { test, expect, type BrowserContext } from '@playwright/test';
 import { createClient, type SupabaseClient } from '@supabase/supabase-js';
 import { createServerClient } from '@supabase/ssr';
@@ -19,7 +20,7 @@ let anonymous: SupabaseClient;
 let authenticated: SupabaseClient;
 
 test.beforeAll(async () => {
-  if (process.env.GITHUB_ACTIONS !== 'true' || process.env.CI !== 'true'
+  if ((process.env.GITHUB_ACTIONS !== 'true' && !managedVM()) || process.env.CI !== 'true'
     || process.env.NEXT_PUBLIC_SUPABASE_URL !== 'https://localhost:54330'
     || process.env.PLAYWRIGHT_BASE_URL !== 'https://localhost:3000'
     || !process.env.SUPABASE_SERVICE_ROLE_KEY || !process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY) {

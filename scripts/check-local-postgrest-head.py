@@ -12,6 +12,9 @@ import socket
 import subprocess
 import sys
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from disposable_db_guard import require_disposable_database  # noqa: E402
+
 FIXED_IMAGES = {
     'public.ecr.aws/supabase/postgrest:v14.15',
     'ghcr.io/supabase/postgrest:v14.15',
@@ -109,6 +112,7 @@ def main():
     # arbitrary CLI destination, or credential file is accepted by this check.
     if len(sys.argv) != 1:
         raise VerificationError('No external destination arguments are accepted')
+    require_disposable_database()
     host, image = local_target()
     result = probe(host)
     print(json.dumps({'image': image, **result}))

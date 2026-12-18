@@ -1,4 +1,5 @@
-// Production-mode Next.js behind local TLS, only in the disposable GitHub E2E
+import { managedVM } from './managed-vm.cjs';
+// Production-mode Next.js behind local TLS, only in the disposable CI E2E
 // lifecycle. WebKit correctly refuses Secure cookies over plain HTTP; changing
 // application cookies to insecure would hide that integration requirement.
 import { existsSync } from 'node:fs';
@@ -7,7 +8,7 @@ import { createLocalCertificate } from './ci-test-tls.mjs';
 
 let phase = 'environment';
 async function main() {
-  if (process.env.GITHUB_ACTIONS !== 'true' || process.env.CI !== 'true'
+  if ((process.env.GITHUB_ACTIONS !== 'true' && !managedVM()) || process.env.CI !== 'true'
     || process.env.PLAYWRIGHT_BASE_URL !== 'https://localhost:3000'
     || process.env.NEXT_PUBLIC_SUPABASE_URL !== 'https://localhost:54330'
     || ['.env', '.env.local', '.env.production', '.env.production.local'].some(file => existsSync(file))) {

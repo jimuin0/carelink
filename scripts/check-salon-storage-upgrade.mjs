@@ -2,6 +2,7 @@
 // policy states. Every case rolls back. Never a production repair command.
 import { readFileSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
+import { disposableDatabaseProblem } from './disposable-db-guard.mjs';
 
 function main() {
   if (process.env.GITHUB_ACTIONS !== 'true' || process.env.CI !== 'true'
@@ -12,6 +13,7 @@ function main() {
     process.exitCode = 1;
     return;
   }
+  if (disposableDatabaseProblem()) throw new Error('isolated disposable database required');
   const source = readFileSync(new URL('../supabase/migrations/20261011054500_salon_signed_upload_cutover.sql', import.meta.url), 'utf8');
   const blocks = [...source.matchAll(/-- BEGIN SALON STORAGE RECONCILIATION\n([\s\S]*?)-- END SALON STORAGE RECONCILIATION/g)];
   if (blocks.length !== 1 || /\b(?:BEGIN|COMMIT|ROLLBACK)\s*;/i.test(blocks[0][1])) {

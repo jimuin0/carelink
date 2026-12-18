@@ -1,3 +1,4 @@
+import { managedVM } from '../scripts/managed-vm.cjs';
 import { observeNavigations } from './helpers/navigation-observation';
 import { test, expect, type Page } from '@playwright/test';
 import { createClient } from '@supabase/supabase-js';
@@ -6,7 +7,7 @@ import { randomUUID } from 'node:crypto';
 // Dedicated synthetic actors, managed disposable local Auth/Postgres only.
 // No hosted Auth failures, production data, delivery keys or persistent traces.
 test.beforeAll(() => {
-  if (process.env.GITHUB_ACTIONS !== 'true' || process.env.CI !== 'true'
+  if ((process.env.GITHUB_ACTIONS !== 'true' && !managedVM()) || process.env.CI !== 'true'
     || process.env.NEXT_PUBLIC_SUPABASE_URL !== 'https://localhost:54330'
     || process.env.PLAYWRIGHT_BASE_URL !== 'https://localhost:3000'
     || !process.env.SUPABASE_SERVICE_ROLE_KEY || process.env.RESEND_API_KEY

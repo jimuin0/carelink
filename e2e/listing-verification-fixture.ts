@@ -1,3 +1,4 @@
+import { managedVM } from '../scripts/managed-vm.cjs';
 import type { SupabaseClient } from '@supabase/supabase-js';
 import { createHash,randomUUID } from 'node:crypto';
 
@@ -5,7 +6,7 @@ import { createHash,randomUUID } from 'node:crypto';
 export async function approveSyntheticListing(db:SupabaseClient,facilityId:string,ownerId?:string,publish=true) {
   const url=process.env.NEXT_PUBLIC_SUPABASE_URL;
   const app=process.env.PLAYWRIGHT_BASE_URL || 'http://localhost:3000';
-  const ciLocal=process.env.CI === 'true' && process.env.GITHUB_ACTIONS === 'true'
+  const ciLocal=process.env.CI === 'true' && (process.env.GITHUB_ACTIONS === 'true' || managedVM())
     && url === 'https://localhost:54330' && app === 'https://localhost:3000';
   const local=['http://127.0.0.1:54321','http://localhost:54321','http://[::1]:54321'].includes(url ?? '')
     && ['http://localhost:3000','http://127.0.0.1:3000','http://[::1]:3000'].includes(app);

@@ -3,6 +3,8 @@
 import { execFileSync, spawn } from 'node:child_process';
 import { statSync, realpathSync } from 'node:fs';
 import assert from 'node:assert/strict';
+import { requireDisposableDatabase } from './disposable-db-guard.mjs';
+requireDisposableDatabase();
 
 const args = ['-X', '-qAt', '-v', 'ON_ERROR_STOP=1', '-d', 'carelink_shadow'];
 const uuid = (kind, n) => `${kind}000000-0000-4000-8000-${String(n).padStart(12, '0')}`;
