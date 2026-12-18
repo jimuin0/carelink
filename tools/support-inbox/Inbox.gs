@@ -1,4 +1,4 @@
-// 受信本文・件名・添付を取得しない。Gmail 以外で返信したときは該当受信に完了印を付ける。
+// 受信本文・添付を取得しない。Gmail 以外で返信したときは該当受信に完了印を付ける。
 const SUPPORT_QUERY = 'in:anywhere {to:support@carelink-jp.com cc:support@carelink-jp.com deliveredto:support@carelink-jp.com}';
 const DONE_LABEL = 'CareLink/対応済み';
 const EXEMPT_LABEL = 'CareLink/返信不要';
@@ -28,6 +28,38 @@ function pendingMessages(messages, inbound, closed) {
     return !replies.some(r => Number(r.internalDate) > Number(m.internalDate) &&
       header(r, 'in-reply-to') === mid && mailbox(header(r, 'to')) === sender);
   });
+}
+
+// 同じ送信元で問い合わせフォームも転送される。件名の照合は自社の送信専用アドレスに限定する。
+function isInternalNotice(api, message) {
+  const from = header(message, 'from');
+  if (!/^(?:CareLink <noreply@carelink-jp\.com>|noreply@carelink-jp\.com)$/i.test(from)) return false;
+  let detail;
+  try {
+    detail = api.Messages.get('me', message.id, {
+      format: 'metadata', fields: 'id,payload(headers)',
+      metadataHeaders: ['From','Subject','Authentication-Results','Reply-To','References','In-Reply-To'],
+    });
+  } catch {
+    throw new Error('Gmail metadata unavailable');
+  }
+  if (detail?.id !== message.id || !Array.isArray(detail.payload?.headers)) {
+    throw new Error('Gmail metadata incomplete');
+  }
+  const headers = detail.payload.headers;
+  if (header(detail, 'from') !== from ||
+      headers.some(h => /^(?:reply-to|references|in-reply-to)$/i.test(h.name))) return false;
+  const subject = header(detail, 'subject');
+  if (!/^【CareLink 運営】\S[^\r\n]*$/.test(subject) &&
+      !/^\[CareLink\] CL\d{4}[A-Z0-9]{5} (?:受信通知テスト|差出人表示の確認テスト)$/.test(subject)) return false;
+
+  // 転送経路の判定を混ぜず、Googleが自社ドメインの両方の一致を記録した場合だけ除外。
+  const google = headers.filter(h => h.name.toLowerCase() === 'authentication-results' &&
+    /^\s*mx\.google\.com\s*;/i.test(h.value));
+  if (google.length !== 1) return false;
+  const results = google[0].value.split(';').slice(1).map(part => part.trim());
+  return results.some(part => /^dkim=pass\s+header\.i=@carelink-jp\.com(?:\s|$)/i.test(part)) &&
+    results.some(part => /^dmarc=pass\s+(?:\([^()]*\)\s+)?header\.from=carelink-jp\.com(?:\s|$)/i.test(part));
 }
 
 function collectInbox(api) {
@@ -60,7 +92,9 @@ function collectInbox(api) {
           !Array.isArray(m.payload.headers)) throw new Error('Invalid Gmail metadata');
       m.labelIds = m.labelIds || [];
     }
-    for (const m of pendingMessages(messages, ids, closed)) pending.push({ id: m.id, at: Number(m.internalDate) });
+    for (const m of pendingMessages(messages, ids, closed)) {
+      if (!isInternalNotice(api, m)) pending.push({ id: m.id, at: Number(m.internalDate) });
+    }
   }
   return pending;
 }
