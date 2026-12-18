@@ -28,10 +28,15 @@ async function identity(db: ReturnType<typeof localDb>, platform = true) {
 }
 
 test('operator saves a durable draft; stale edits and unavailable transport preserve it', async ({ page }, info) => {
+  // Log fixed phase names only. Never log request data, browser state or user identifiers.
+  const started = Date.now();
+  const phase = (name: string) => console.info('[operator-mail]', name, Date.now() - started, 'ms');
+  phase('fixture');
   await page.setExtraHTTPHeaders({ 'x-real-ip': `192.0.2.${240 + info.retry * 2 + (info.project.name === 'chromium' ? 0 : 1)}` });
   const db = localDb(), person = await identity(db), subject = `合成メール ${randomUUID()}`;
   const headers = { Origin: 'https://localhost:3000' };
   try {
+    phase('login');
     await page.goto('/auth/login?redirect=%2Fadmin%2Fmail');
     await page.getByRole('button', { name: '必須のみ', exact: true }).click();
     await page.getByLabel('メールアドレス', { exact: true }).fill(person.email);
@@ -39,15 +44,19 @@ test('operator saves a durable draft; stale edits and unavailable transport pres
     await page.getByRole('button', { name: 'ログイン', exact: true }).click();
     await page.waitForURL('**/admin/mail');
     await expect(page.getByRole('heading', { name: 'メール', exact: true })).toBeVisible();
+    phase('sync');
     const checked = await page.request.post('/api/admin/mail', { headers, data: { action: 'sync', cursor: { at: '2099-01-01T00:00:00Z', id: randomUUID() } } });
     expect(checked.status()).toBe(200); expect(await checked.json()).toEqual({ checked: 0, unconfirmed: 0, remaining: false, nextCursor: null, observations: [] });
+    phase('compose');
     await page.getByRole('button', { name: /新規作成/ }).click();
     await page.getByLabel('宛先', { exact: true }).fill('synthetic-recipient@example.invalid');
     await page.getByLabel('件名', { exact: true }).fill(subject);
     await page.getByLabel('本文', { exact: true }).fill('合成本文。実際には送信しません。');
+    phase('save');
     const [saved] = await Promise.all([page.waitForResponse(r => isMailAction(r, 'save')), page.getByRole('button', { name: '下書き保存', exact: true }).click()]);
     expect(saved.status()).toBe(200); expect(saved.headers()['cache-control']).toBe('no-store');
     const mail = (await saved.json()).mail;
+    phase('verify-db');
     const stored = await db.from('platform_mail').select('recipient,subject,body,state,envelope,created_by').eq('id', mail.id).single();
     expect(stored.error).toBeNull(); expect(stored.data).toEqual({ recipient: 'synthetic-recipient@example.invalid', subject, body: '合成本文。実際には送信しません。', state: 'draft', envelope: null, created_by: person.id });
     // A document reload can expose SSR controls before their React handlers exist.
@@ -56,40 +65,55 @@ test('operator saves a durable draft; stale edits and unavailable transport pres
     const scriptsReady = new Promise<void>(resolve => { releaseScripts = resolve; });
     const scriptPattern = /\/_next\/static\/.*\.js(?:\?.*)?$/;
     const delayScripts = async (route: Route) => { await scriptsReady; await route.fallback(); };
+    phase('reload');
     await page.route(scriptPattern, delayScripts);
     try {
-      await page.reload({ waitUntil: 'domcontentloaded' });
+      // Deferred scripts may gate DOMContentLoaded. Wait for the new document,
+      // then use the SSR button itself as the readiness signal before releasing JS.
+      await page.reload({ waitUntil: 'commit' });
+      phase('ssr-controls');
       await expect(page.getByRole('button', { name: '下書き', exact: true })).toBeDisabled();
+      phase('hydrate');
       releaseScripts();
       await expect(page.getByRole('button', { name: '下書き', exact: true })).toBeEnabled();
     } finally { releaseScripts(); await page.unroute(scriptPattern, delayScripts); }
+    phase('open-draft');
     await page.getByRole('button', { name: '下書き', exact: true }).click();
     await page.getByRole('button', { name: new RegExp(subject) }).click();
     await expect(page.getByLabel('本文', { exact: true })).toHaveValue('合成本文。実際には送信しません。');
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
     // Auth fields are gone; only this disposable synthetic draft is captured.
     await info.attach('operator-mail-composer', { body: await page.screenshot({ fullPage: true }), contentType: 'image/png' });
+    phase('simulate-conflict');
     const draft = { id: mail.id, revision: mail.revision, contactId: null, to: mail.recipient, subject, body: '別の画面で保存した本文', scheduledAt: null };
     expect((await page.request.post('/api/admin/mail', { headers, data: { action: 'save', draft } })).status()).toBe(200);
     const stale = await db.rpc('manage_platform_mail_atomic', { p_actor_id: person.id, p_mail_id: mail.id, p_action: 'save', p_values: draft });
     expect(stale.error?.code).toBe('PT409');
     await page.getByLabel('本文', { exact: true }).fill('古い画面の入力は保持されます');
+    phase('verify-conflict');
     const [conflict] = await Promise.all([page.waitForResponse(r => isMailAction(r, 'save')), page.getByRole('button', { name: '下書き保存', exact: true }).click()]);
     expect(conflict.status()).toBe(409); await expect(page.getByLabel('本文', { exact: true })).toHaveValue('古い画面の入力は保持されます');
+    phase('discard');
     const dialog = page.getByRole('dialog', { name: '未保存の変更があります' });
     await page.getByRole('button', { name: '下書き', exact: true }).click(); await dialog.getByRole('button', { name: '保存せずに移動' }).click();
     await page.getByRole('button', { name: new RegExp(subject) }).click();
+    phase('preview');
     await page.getByRole('button', { name: '送信内容を確認', exact: true }).click();
     const preview = page.getByRole('dialog', { name: '送信内容の確認' });
     await expect(preview.getByText('差出人：CareLink <support@carelink-jp.com>', { exact: true })).toBeVisible();
     await info.attach('operator-mail-confirmation', { body: await page.screenshot(), contentType: 'image/png' });
+    phase('unavailable');
     const [unavailable] = await Promise.all([page.waitForResponse(r => isMailAction(r, 'send')), preview.getByRole('button', { name: 'この内容で送信', exact: true }).click()]);
     expect(unavailable.status()).toBe(503); await expect(preview.getByRole('alert')).toContainText('下書きは保持されています');
     expect((await db.from('platform_mail').select('state,envelope,reserved_at').eq('id', mail.id).single()).data).toEqual({ state: 'draft', envelope: null, reserved_at: null });
+    phase('permissions');
     expect((await db.from('profiles').update({ is_platform_admin: false }).eq('id', person.id)).error).toBeNull();
     expect((await page.request.get('/api/admin/mail?folder=draft')).status()).toBe(403);
     expect((await page.request.post('/api/admin/mail', { headers, data: { action: 'save', draft: { ...draft, revision: mail.revision + 2 } } })).status()).toBe(403);
-  } finally { expect((await db.auth.admin.deleteUser(person.id)).error).toBeNull(); }
+  } finally {
+    phase('cleanup');
+    expect((await db.auth.admin.deleteUser(person.id)).error).toBeNull();
+  }
 });
 
 test('atomic mailbox permissions, concurrent reservations and old inquiry composer share one fence', async () => {
