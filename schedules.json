@@ -1,23 +1,23 @@
 [
   {
-    "time": "毎時 5分",
+    "time": "毎時 0分",
     "desc": "予約リマインド",
     "job_id": "booking-reminder",
     "cron_services": [
-      "carelink-booking-reminder"
+      "carelink-webhook-retry"
     ],
-    "runner": "cron:carelink-booking-reminder",
+    "runner": "cron:carelink-webhook-retry",
     "source": "render_cron",
-    "cron_utc": "5 * * * *"
+    "cron_utc": "0 * * * *"
   },
   {
     "time": "毎日 15:00",
     "desc": "日次集計",
     "job_id": "daily-summary",
     "cron_services": [
-      "carelink-daily-summary"
+      "carelink-webhook-retry"
     ],
-    "runner": "cron:carelink-daily-summary",
+    "runner": "cron:carelink-webhook-retry",
     "source": "render_cron",
     "cron_utc": "0 6 * * *"
   },
@@ -26,9 +26,9 @@
     "desc": "顧客セグメント",
     "job_id": "customer-segment",
     "cron_services": [
-      "carelink-daily-summary"
+      "carelink-webhook-retry"
     ],
-    "runner": "cron:carelink-daily-summary",
+    "runner": "cron:carelink-webhook-retry",
     "source": "render_cron",
     "cron_utc": "0 7 * * 0"
   },
@@ -37,9 +37,9 @@
     "desc": "レビュー依頼",
     "job_id": "review-request",
     "cron_services": [
-      "carelink-daily-summary"
+      "carelink-webhook-retry"
     ],
-    "runner": "cron:carelink-daily-summary",
+    "runner": "cron:carelink-webhook-retry",
     "source": "render_cron",
     "cron_utc": "0 18 * * *"
   },
@@ -48,9 +48,9 @@
     "desc": "Googleレーティング同期",
     "job_id": "sync-google-ratings",
     "cron_services": [
-      "carelink-daily-summary"
+      "carelink-webhook-retry"
     ],
-    "runner": "cron:carelink-daily-summary",
+    "runner": "cron:carelink-webhook-retry",
     "source": "render_cron",
     "cron_utc": "0 9 * * 0"
   },
@@ -59,9 +59,9 @@
     "desc": "オンボーディングフォロー",
     "job_id": "onboarding-followup",
     "cron_services": [
-      "carelink-daily-summary"
+      "carelink-webhook-retry"
     ],
-    "runner": "cron:carelink-daily-summary",
+    "runner": "cron:carelink-webhook-retry",
     "source": "render_cron",
     "cron_utc": "0 16 * * *"
   },
@@ -70,9 +70,9 @@
     "desc": "誕生日クーポン",
     "job_id": "birthday-coupon",
     "cron_services": [
-      "carelink-daily-summary"
+      "carelink-webhook-retry"
     ],
-    "runner": "cron:carelink-daily-summary",
+    "runner": "cron:carelink-webhook-retry",
     "source": "render_cron",
     "cron_utc": "0 14 * * *"
   },
@@ -92,22 +92,22 @@
     "desc": "お気に入りダイジェスト",
     "job_id": "favorites-digest",
     "cron_services": [
-      "carelink-daily-summary"
+      "carelink-webhook-retry"
     ],
-    "runner": "cron:carelink-daily-summary",
+    "runner": "cron:carelink-webhook-retry",
     "source": "render_cron",
     "cron_utc": "0 15 * * 1"
   },
   {
-    "time": "毎週月 7:10",
+    "time": "毎週月 7:15",
     "desc": "週次レポート",
     "job_id": "weekly-report",
     "cron_services": [
-      "carelink-daily-summary"
+      "carelink-webhook-retry"
     ],
-    "runner": "cron:carelink-daily-summary",
+    "runner": "cron:carelink-webhook-retry",
     "source": "render_cron",
-    "cron_utc": "10 22 * * 0"
+    "cron_utc": "15 22 * * 0"
   },
   {
     "time": "毎時 30分",
@@ -132,26 +132,26 @@
     "cron_utc": "*/15 * * * *"
   },
   {
-    "time": "毎日 2:20",
+    "time": "毎日 2:15",
     "desc": "HPBメニュー取得",
     "job_id": "hpb-menu-scrape",
     "cron_services": [
-      "carelink-daily-summary"
+      "carelink-webhook-retry"
     ],
-    "runner": "cron:carelink-daily-summary",
+    "runner": "cron:carelink-webhook-retry",
     "source": "render_cron",
-    "cron_utc": "20 17 * * *"
+    "cron_utc": "15 17 * * *"
   },
   {
-    "time": "毎日 2:40",
+    "time": "毎日 2:45",
     "desc": "スキーマドリフト監視",
     "job_id": "schema-drift-check",
     "cron_services": [
-      "carelink-daily-summary"
+      "carelink-webhook-retry"
     ],
-    "runner": "cron:carelink-daily-summary",
+    "runner": "cron:carelink-webhook-retry",
     "source": "render_cron",
-    "cron_utc": "40 17 * * *"
+    "cron_utc": "45 17 * * *"
   },
   {
     "time": "毎時 7・37分",
@@ -165,26 +165,26 @@
     "cron_utc": "7,37 * * * *"
   },
   {
-    "time": "毎時 50分",
+    "time": "毎時 45分",
     "desc": "Threads投稿バックフィル",
     "job_id": "threads-backfill",
     "cron_services": [
-      "carelink-booking-reminder"
+      "carelink-webhook-retry"
     ],
-    "runner": "cron:carelink-booking-reminder",
+    "runner": "cron:carelink-webhook-retry",
     "source": "render_cron",
-    "cron_utc": "50 * * * *"
+    "cron_utc": "45 * * * *"
   },
   {
-    "time": "毎週水 14:25",
+    "time": "毎週水 14:30",
     "desc": "Threadsトークン更新",
     "job_id": "threads-token-refresh",
     "cron_services": [
-      "carelink-daily-summary"
+      "carelink-webhook-retry"
     ],
-    "runner": "cron:carelink-daily-summary",
+    "runner": "cron:carelink-webhook-retry",
     "source": "render_cron",
-    "cron_utc": "25 5 * * 3"
+    "cron_utc": "30 5 * * 3"
   },
   {
     "time": "5分ごと",

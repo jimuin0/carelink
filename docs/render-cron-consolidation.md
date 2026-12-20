@@ -5,7 +5,59 @@ The canonical 17 business job schedules, endpoints, authentication, request time
 GitHub's existing backup cron workflow is unchanged. The consolidation runs on Render,
 not ChatGPT scheduled tasks.
 
-## Retained services (four since 2026-11-13)
+## Business runner merge (2026-12-20, four services to two)
+
+The three business runners become one. Render charges at least $1 per cron service
+per month, so this saves about $2. `carelink-health-check` stays separate: a monitor
+must not share a service with what it watches.
+
+| Service after the merge | Runner ticks (UTC) | Jobs |
+| --- | --- | --- |
+| carelink-webhook-retry | */15 * * * * | all 16 business jobs, filtered by their canonical schedule |
+| carelink-health-check | 2,7,12,…,57 * * * * | unchanged |
+
+Render runs at most one instance of a cron service and delays the next run until the
+active one finishes (https://render.com/docs/cronjobs). Merging the old ticks as they
+were would leave five minutes between ticks, the same as the request timeout, so a slow
+09:00 job could delay the 09:05 reminder past its startup window. Six jobs therefore
+move five minutes onto a quarter-hour tick (approved by the owner on 2026-12-20):
+
+| Job | JST before | JST after |
+| --- | --- | --- |
+| booking-reminder (sends only in the 9 o'clock run) | hourly :05 | hourly :00 |
+| threads-backfill | hourly :50 | hourly :45 |
+| weekly-report | Mon 07:10 | Mon 07:15 |
+| hpb-menu-scrape | 02:20 | 02:15 |
+| schema-drift-check | 02:40 | 02:45 |
+| threads-token-refresh | Wed 14:25 | Wed 14:30 |
+
+Ownership and times both switch at `CARELINK_CRON_MERGE_FROM`, decided by the nominal
+slot. While it is absent every service keeps its previous jobs and times, so deploying
+the code changes nothing. The value must be minute 52 (`YYYY-MM-DDTHH:52:00Z`): every
+previous and new slot of the hour is then over and the next hour has not begun. Any
+other minute is rejected and the run fails without calling a job.
+
+### Switch procedure (each production step needs the owner's confirmation)
+
+1. Merge the code with `CARELINK_CRON_MERGE_FROM` absent. The Blueprint no longer defines
+   `carelink-booking-reminder` and `carelink-daily-summary`; that alone does not stop or
+   delete them. Confirm both still run and all three business services built this revision.
+   Do not continue while any of them runs older code: it would ignore the switch and
+   run its jobs a second time.
+2. Add `CARELINK_CRON_MERGE_FROM` to `carelink-cron-env`, at least one hour ahead and not
+   in the hour before 09:00 JST. Confirm all three services redeployed with it.
+3. After the switch, confirm in the logs: the two retired runners print `jobs=none`,
+   `carelink-webhook-retry` prints the moved jobs, and 09:00 JST runs `booking-reminder` once.
+4. Suspend (do not delete) the two retired services. Check the next invoice: whether a
+   suspended cron still incurs the minimum charge is not documented.
+
+### Rollback
+
+Resume the two services first and confirm they built this revision. Then remove
+`CARELINK_CRON_MERGE_FROM` between minute 52 and 59, so no slot falls between the two
+timetables. The previous owners and times return from the next hour.
+
+## Services before the merge (2026-11-13 to the switch above)
 
 | Service | Runner ticks (UTC) | Business jobs |
 | --- | --- | --- |

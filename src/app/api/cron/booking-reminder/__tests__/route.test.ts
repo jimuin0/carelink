@@ -1123,8 +1123,8 @@ describe('送信時刻（JST 9 時台の run だけが送信を計画する）',
     }));
   });
 
-  test('JST 9:05（00:05Z）の run は対象日の予約を検索して送る', async () => {
-    jest.setSystemTime(new Date('2026-05-15T00:05:00Z'));
+  test.each(['2026-05-15T00:00:00Z', '2026-05-15T00:05:00Z'])('JST 9:00・9:05 の run は対象日の予約を検索して送る（%s）', async (at) => {
+    jest.setSystemTime(new Date(at));
     const res = await GET(makeRequest());
     expect(res.status).toBe(200);
     expect(bookingsInMock).toHaveBeenCalledWith('pending_booking_reminders', { p_today: '2026-05-15' });

@@ -11,8 +11,8 @@ import { resolveLineUserIdsForUsers } from '@/lib/line-link';
 import { isReminderSendHour, REMINDER_SEND_HOUR_JST } from '@/lib/reminder-schedule';
 import { bookingEmailShopContact } from '@/lib/facility-contact';
 
-// Render Cron: runs hourly（JST 毎時05分）。ただし送信の計画を立てるのは JST 9 時台の run
-// （09:05）だけ（2026年10月22日 神原さん決定「リマインドは朝9時に1回だけ」）。
+// Render Cron: runs hourly（JST 毎時00分）。ただし送信の計画を立てるのは JST 9 時台の run
+// （09:00）だけ（2026年10月22日 神原さん決定「リマインドは朝9時に1回だけ」）。
 // 以前は毎時の run が対象日を計算して未送信分を送っていたため、実際には日付が変わった直後の
 // run（JST 0:05）で送られ、深夜にリマインドが届いていた。
 // 9 時台以外の run は送信前 claim の回収と送達結果不明の監視だけを行い、'skipped' を記録する
