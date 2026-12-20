@@ -1,5 +1,5 @@
 [
-  { "name": "booking-reminder",    "label": "予約リマインド",           "schedule": "5 * * * *",    "intervalMinutes": 60 },
+  { "name": "booking-reminder",    "label": "予約リマインド",           "schedule": "0 * * * *",    "intervalMinutes": 60 },
   { "name": "daily-summary",       "label": "日次集計",                 "schedule": "0 6 * * *",    "intervalMinutes": 1440 },
   { "name": "customer-segment",    "label": "顧客セグメント",           "schedule": "0 7 * * 0",    "intervalMinutes": 10080 },
   { "name": "review-request",      "label": "レビュー依頼",             "schedule": "0 18 * * *",   "intervalMinutes": 1440 },
@@ -8,12 +8,12 @@
   { "name": "birthday-coupon",     "label": "誕生日クーポン",           "schedule": "0 14 * * *",   "intervalMinutes": 1440 },
   { "name": "flag-reviews",        "label": "レビューフラグ",           "schedule": "0 * * * *",    "intervalMinutes": 60 },
   { "name": "favorites-digest",    "label": "お気に入りダイジェスト",   "schedule": "0 15 * * 1",   "intervalMinutes": 10080 },
-  { "name": "weekly-report",       "label": "週次レポート",             "schedule": "10 22 * * 0",  "intervalMinutes": 10080 },
+  { "name": "weekly-report",       "label": "週次レポート",             "schedule": "15 22 * * 0",  "intervalMinutes": 10080 },
   { "name": "waitlist-notify",     "label": "キャンセル待ち通知",       "schedule": "30 * * * *",   "intervalMinutes": 60 },
   { "name": "webhook-retry",       "label": "Webhook再送",              "schedule": "*/15 * * * *", "intervalMinutes": 15 },
-  { "name": "hpb-menu-scrape",     "label": "HPBメニュー取得",          "schedule": "20 17 * * *",  "intervalMinutes": 1440 },
-  { "name": "schema-drift-check",  "label": "スキーマドリフト監視",     "schedule": "40 17 * * *",  "intervalMinutes": 1440 },
+  { "name": "hpb-menu-scrape",     "label": "HPBメニュー取得",          "schedule": "15 17 * * *",  "intervalMinutes": 1440 },
+  { "name": "schema-drift-check",  "label": "スキーマドリフト監視",     "schedule": "45 17 * * *",  "intervalMinutes": 1440 },
   { "name": "cron-heartbeat",      "label": "cron死活監視",             "schedule": "7,37 * * * *", "intervalMinutes": 30 },
-  { "name": "threads-backfill",    "label": "Threads投稿バックフィル",  "schedule": "50 * * * *",   "intervalMinutes": 60 },
-  { "name": "threads-token-refresh", "label": "Threadsトークン更新",    "schedule": "25 5 * * 3",   "intervalMinutes": 10080 }
+  { "name": "threads-backfill",    "label": "Threads投稿バックフィル",  "schedule": "45 * * * *",   "intervalMinutes": 60 },
+  { "name": "threads-token-refresh", "label": "Threadsトークン更新",    "schedule": "30 5 * * 3",   "intervalMinutes": 10080 }
 ]

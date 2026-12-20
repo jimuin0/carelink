@@ -362,7 +362,7 @@ next/image 経由で表示できるドメイン」になる。かつて未許可
 ## cron スケジュール（SSOT＝`src/lib/cron-jobs.data.json`／`render.yaml` と `.github/workflows/cron.yml` に展開・UTC 指定／JST 併記）
 | path | cron(UTC) | JST |
 |------|-----------|-----|
-| booking-reminder | `5 * * * *` | 毎時05分（JST）。**送信するのは 9時台の run（09:05）だけ**（神原さん決定 2026年10月22日「朝9時に1回だけ」・`src/lib/reminder-schedule.ts`）。他の run は送信前 claim の回収と送達結果不明の監視だけ行い `skipped` を記録する。9時の run で送れなかった分（送信失敗・時間切れ＝deferred）は自動では再送されないため、run を `error`・503 で記録し Slack に件数を警報する |
+| booking-reminder | `0 * * * *` | 毎時00分（JST）。**送信するのは 9時台の run（09:00）だけ**（神原さん決定 2026年10月22日「朝9時に1回だけ」・`src/lib/reminder-schedule.ts`）。他の run は送信前 claim の回収と送達結果不明の監視だけ行い `skipped` を記録する。9時の run で送れなかった分（送信失敗・時間切れ＝deferred）は自動では再送されないため、run を `error`・503 で記録し Slack に件数を警報する |
 | daily-summary | `0 6 * * *` | 毎日 15:00 |
 | customer-segment | `0 7 * * 0` | 日曜 16:00（RFM 分類のみ・顧客へのメールは送らない） |
 | review-request | `0 18 * * *` | 毎日 03:00 |
@@ -371,14 +371,14 @@ next/image 経由で表示できるドメイン」になる。かつて未許可
 | birthday-coupon | `0 14 * * *` | 毎日 23:00 |
 | flag-reviews | `0 * * * *` | 毎時 |
 | favorites-digest | `0 15 * * 1` | 火曜 00:00 |
-| weekly-report | `10 22 * * 0` | 月曜 07:10 |
+| weekly-report | `15 22 * * 0` | 月曜 07:15 |
 | waitlist-notify | `30 * * * *` | 毎時30分 |
 | webhook-retry | `*/15 * * * *` | 15分毎 |
-| hpb-menu-scrape | `20 17 * * *` | 毎日 02:20 |
+| hpb-menu-scrape | `15 17 * * *` | 毎日 02:15 |
 | cron-heartbeat | `7,37 * * * *` | 毎時07分・37分（監視系の生存確認・`/api/health` の cron 鮮度判定に使う）。2026年11月13日から専用サービスは無く、`carelink-health-check`（5分おき・2,7,12…57分）の中で 7・37分の回だけ実行する（`MONITOR_RUNNER`・`src/lib/cron-dispatch.mjs`） |
-| threads-backfill | `50 * * * *` | 毎時50分（記事公開時のインライン Threads 投稿が transient 失敗した場合の自己修復） |
-| threads-token-refresh | `25 5 * * 3` | 水曜 14:25（Threads 長期トークン更新・60日失効に対し週次で更新） |
-| schema-drift-check | `40 17 * * *` | 毎日 02:40 |
+| threads-backfill | `45 * * * *` | 毎時45分（記事公開時のインライン Threads 投稿が transient 失敗した場合の自己修復） |
+| threads-token-refresh | `30 5 * * 3` | 水曜 14:30（Threads 長期トークン更新・60日失効に対し週次で更新） |
+| schema-drift-check | `45 17 * * *` | 毎日 02:45 |
 
 オーナーニュースレターの自動月次配信は廃止した（神原さん確定 2026年7月2日「お知らせがある時のみ」）。旧 `/api/cron/newsletter-digest` エンドポイント・専用ワークフロー `newsletter-digest.yml`・発火監視 `monthly-batch-watcher.yml` はすべて削除済み。全店に同一の全プラットフォーム集計（「新規予約 N」等）を一斉配信していた作りを根本から廃止した。ニュースレター配信は管理画面 `/admin/newsletters` で任意の件名・本文を作成し「今すぐ配信」する手動運用のみ（`api/admin/newsletter`・`api/admin/newsletter/[id]` action=send）。台帳テーブル `newsletter_send_log` は孤児化するが、`schema-drift-check` との整合のため DB・マイグレーション・スナップショットは残置（無害）。
 
@@ -386,7 +386,7 @@ next/image 経由で表示できるドメイン」になる。かつて未許可
 
 当時の有効状態やサービス数を現在の実態と決めつけない。構成・集約の正は `src/lib/cron-jobs.data.json` と `docs/render-cron-consolidation.md`。必要な作業では実際の有効状態とログを確認し、完了済みの切替・旧サービスの停止・初回確認を重複実行しない。
 
-【経緯】public repo の GitHub Actions scheduled workflow は GitHub が有料/private を優先し大幅に間引く（実測で cron.yml 最大176分・health-monitor 最大283分の空白）。恒久解として `render.yaml`（Render Cron Jobs・当初は機能ごとに独立サービス16本。現在は統合 dispatcher（`scripts/cron-dispatch.mjs` の quarter-hour／hourly／calendar）3サービス＋`carelink-health-check` の計4サービス＝構成の正は `render.yaml` と `docs/render-cron-consolidation.md`・SSOTは `src/lib/cron-jobs.data.json`、`src/__tests__/render-yaml-drift.test.ts` がドリフト検知）へ移行した（PR#382）。移行期間中は GitHub Actions + pg_cron + Render の三重化だったが、2026年7月29日に神原が `select cron.unschedule(jobname) from cron.job where jobname like 'carelink-%';` を実行し【pg_cron を撤去済み（15ジョブ全て解除・戻り値 true を確認）】。
+【経緯】public repo の GitHub Actions scheduled workflow は GitHub が有料/private を優先し大幅に間引く（実測で cron.yml 最大176分・health-monitor 最大283分の空白）。恒久解として `render.yaml`（Render Cron Jobs・当初は機能ごとに独立サービス16本。現在は統合 dispatcher（`scripts/cron-dispatch.mjs` の quarter-hour）1サービス＋`carelink-health-check` の計2サービス。hourly／calendar は切替時刻 `CARELINK_CRON_MERGE_FROM` の後に停止する＝構成の正は `render.yaml` と `docs/render-cron-consolidation.md`・SSOTは `src/lib/cron-jobs.data.json`、`src/__tests__/render-yaml-drift.test.ts` がドリフト検知）へ移行した（PR#382）。移行期間中は GitHub Actions + pg_cron + Render の三重化だったが、2026年7月29日に神原が `select cron.unschedule(jobname) from cron.job where jobname like 'carelink-%';` を実行し【pg_cron を撤去済み（15ジョブ全て解除・戻り値 true を確認）】。
 
 【2026年8月12日時点の実態】（当時どのスケジューラが動いていたかの観測記録）は `docs/render-cron-consolidation.md` の末尾へ逐語で移した。
 
