@@ -113,3 +113,65 @@ Codex の最終出力（全文）:
   ]
 }
 ````
+
+## Claude経由のCodex判定（2026-12-20T18:59:37+09:00・73cb8ab24d2a）
+
+- 判定（codex-review の台帳）: 不合格
+- 検査の種類・モデル・深さ: 最終（refs/remotes/origin/main の先端 57657e04b03932015a09fba7df05eff5c42534b3 から）・gpt-6.2-sol・medium
+- 対象SHA: `73cb8ab24d2abd06273dd4ffa819d53691a24690`
+
+Codex の最終出力（全文）:
+
+````text
+{
+  "verdict": "fail",
+  "target_sha": "73cb8ab24d2abd06273dd4ffa819d53691a24690",
+  "summary": "必須試験はすべて合格しました。全サービスが同じ戻し時刻を受け取る場合は前回の欠落が解消しましたが、手順どおりに戻し時刻を延期して一部サービスの再デプロイが失敗すると、JST 9時台の予約リマインドが0回になるため不合格です。",
+  "scope": "前回の検査対象 22b202aa351173944766cb7bb419db5788c8842f からの差分8ファイルと、その影響範囲を確認しました。作業コピーで必須の Jest 169件と Node 6件、統合設定なしの8日間11,520分の比較、戻し時刻の共有と遅延起動、延期時の再デプロイ失敗、スケジュール出力と差分の整合性を検査しました。前回の中・低の指摘 F-02 と F-03 は、共通の戻し時刻で遅延枠の担当が維持されることと、文書冒頭の訂正を確認しました。起動元が対象 SHA を Git から取り出し、外部通信を遮断した別コンテナで実ソケットを使う Python 8件と全体 Jest 20,022件を実行し、分岐15,925件の100%を確認した証跡を採用しました。Python の8件と、SDK の認可読取、公開読取の GET・HEAD、PostgREST の HEAD 接続を検証する Jest 3スイートを対象 SHA の試験コードと照合しました。作業コピーではコンテナ試験を重複実行せず、延期時の欠落は合成時刻で再現しました。",
+  "findings": [
+    {
+      "id": "F-01",
+      "kind": "切替手順",
+      "severity": "high",
+      "detail": "docs/render-cron-consolidation.md:68 の手順に従い、07:52 JST の戻しを07:37に確認できず、10:52へ延期する場合を検証しました。統合サービスが延期時の再デプロイに失敗して07:52を保持し、旧リマインドサービスが10:52を受け取ると、統合側は09:00を旧側に任せ、旧側は09:05を統合側に任せます。ディスパッチの判定を実行すると両方が対象外となり、その日の送信対象を処理する9時台の呼び出しが0回でした。延期後も先に配布された時刻が有効なまま残り得るため、前回の送信欠落は解消していません。"
+    }
+  ],
+  "tests": [
+    {
+      "command": "npx jest --coverage=false cron-dispatch cron-jobs-drift render-yaml-drift reminder-schedule booking-reminder claude-md-matches-code",
+      "result": "pass",
+      "sha": "73cb8ab24d2abd06273dd4ffa819d53691a24690"
+    },
+    {
+      "command": "node --test scripts/export-admin-schedules.test.mjs",
+      "result": "pass",
+      "sha": "73cb8ab24d2abd06273dd4ffa819d53691a24690"
+    },
+    {
+      "command": "codex-review-http test 73cb8ab24d2abd06273dd4ffa819d53691a24690",
+      "result": "pass",
+      "sha": "73cb8ab24d2abd06273dd4ffa819d53691a24690"
+    },
+    {
+      "command": "node --test --test-name-pattern='three runners|shared rollback' .codex-review/rollback.test.mjs",
+      "result": "pass",
+      "sha": "73cb8ab24d2abd06273dd4ffa819d53691a24690"
+    },
+    {
+      "command": "node --test --test-name-pattern=postponement .codex-review/rollback.test.mjs",
+      "result": "fail",
+      "sha": "73cb8ab24d2abd06273dd4ffa819d53691a24690"
+    },
+    {
+      "command": "node scripts/export-admin-schedules.mjs --check",
+      "result": "pass",
+      "sha": "73cb8ab24d2abd06273dd4ffa819d53691a24690"
+    },
+    {
+      "command": "git diff --check 22b202aa351173944766cb7bb419db5788c8842f HEAD",
+      "result": "pass",
+      "sha": "73cb8ab24d2abd06273dd4ffa819d53691a24690"
+    }
+  ]
+}
+````
