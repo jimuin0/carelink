@@ -1,7 +1,6 @@
 # Render の定期実行を4本から2本へまとめる（受け渡し記録）
 
 - リポジトリ：jimuin0/carelink　ブランチ：claude/infra-cron-merge-1220（比較元 origin/main `57657e04`）
-- 論理変更ID：infra-cron-merge-1220
 - 本人の依頼（2026-12-20）：「定期実行の統合を進めて」「見送らない」、6処理の時刻を5分ずらすことへ「ずらしてよい」
 - リスク：高（定期実行の時刻・対象、予約リマインドの送信時刻、render.yaml）。独立検査の対象
 - 本番の切替（main への取り込み、`CARELINK_CRON_MERGE_FROM` の登録、旧2サービスの停止）は未承認。段階ごとに本人へ確認する
@@ -27,6 +26,9 @@
 - CLAUDE.md は、時刻の正本と一致しないと `claude-md-matches-code.test.ts` が落ちる表6行と、サービス数の記述1か所だけを変えた。作業の規則は変えていない。
 
 ## 検査
+必須の試験：`npx jest --coverage=false cron-dispatch cron-jobs-drift render-yaml-drift reminder-schedule booking-reminder claude-md-matches-code`
+必須の試験：`node --test scripts/export-admin-schedules.test.mjs`
+
 2026-12-20、手元（macOS・Node 22.23.3。CI は Node 24）で CI 定義と同じ検査を実行した。
 - 全単体試験 927 suites・20,018件 合格、分岐カバレッジ 100%・行 99.7%
 - lint、React Compiler の負債検査、型検査 合格。Node 試験 109件 合格、`export-admin-schedules.mjs --check` 一致
