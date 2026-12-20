@@ -15,7 +15,8 @@ export const DISPATCH_GROUPS = [
 ];
 
 // Runners retired by the merge. Until the merge instant they keep their jobs at
-// the previous times; from that instant they do nothing. Keep these until both
+// the previous times; from that instant until CARELINK_CRON_MERGE_UNTIL
+// (rollback, normally absent) they do nothing. Keep these until both
 // Render services are suspended and rollback is no longer needed.
 export const MERGED_RUNNERS = [
   { name: 'hourly', service: 'carelink-booking-reminder', schedule: '5,50 * * * *', legacy: 'booking-reminder',
@@ -82,10 +83,13 @@ export function cutoverTime(value, name = 'CARELINK_CRON_DISPATCH_FROM') {
 // hour's first slot, so no job is lost or run twice across the switch. Any
 // other minute could fall between a job's previous and new time: fail closed.
 export const MERGE_MINUTE = 52;
-export function mergeTime(value) {
-  const at = cutoverTime(value, 'CARELINK_CRON_MERGE_FROM');
+// Rollback uses the same rule through CARELINK_CRON_MERGE_UNTIL: a future instant
+// that every service already knows, never the removal of a value. Removal takes
+// effect service by service, so for a while nobody (or both sides) would own a job.
+export function mergeTime(value, name = 'CARELINK_CRON_MERGE_FROM') {
+  const at = cutoverTime(value, name);
   if (at !== Infinity && new Date(at).getUTCMinutes() !== MERGE_MINUTE) {
-    throw new Error('Invalid CARELINK_CRON_MERGE_FROM');
+    throw new Error(`Invalid ${name}`);
   }
   return at;
 }
@@ -154,9 +158,9 @@ function findGroup(groupName) {
 
 // Jobs a runner owns at a slot, decided only by the nominal slot so that every
 // service agrees on the owner even when a container starts late.
-function dueJobs(group, jobs, slot, cutover, merge) {
+function dueJobs(group, jobs, slot, cutover, merge, until) {
   const at = slot.getTime();
-  const merged = at >= cutover && at >= merge;
+  const merged = at >= cutover && at >= merge && at < until;
   const names = at < cutover ? [group.legacy] : merged ? group.jobs : group.beforeMerge;
   return names.map(name => registryJob(name, jobs, !merged))
     .filter(job => matchesSchedule(job.schedule, slot)).map(job => job.name);
@@ -170,17 +174,17 @@ export function retiredLegacyJob(name, jobs, cutover, now) {
   return scheduledSlot(job.schedule, now).getTime() >= cutover;
 }
 
-export function dispatchPlan(groupName, jobs, now, cutover, merge = Infinity) {
+export function dispatchPlan(groupName, jobs, now, cutover, merge = Infinity, until = Infinity) {
   const group = findGroup(groupName);
   // Render starts containers some time after the scheduled minute. Resolve the
   // latest runner tick inside the startup window, including day rollover.
   const slot = scheduledSlot(group.schedule, now);
-  return { slot: slot.toISOString(), jobs: dueJobs(group, jobs, slot, cutover, merge) };
+  return { slot: slot.toISOString(), jobs: dueJobs(group, jobs, slot, cutover, merge, until) };
 }
 
 // Jobs that were due at a slot the runner could not claim (for the alert log).
-export function missedJobs(groupName, jobs, slot, cutover, merge = Infinity) {
-  return dueJobs(findGroup(groupName), jobs, slot, cutover, merge);
+export function missedJobs(groupName, jobs, slot, cutover, merge = Infinity, until = Infinity) {
+  return dueJobs(findGroup(groupName), jobs, slot, cutover, merge, until);
 }
 
 export function monitorPlan(jobs, now) {

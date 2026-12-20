@@ -1,8 +1,10 @@
 # CareLink Render Cron consolidation
 
-The canonical 17 business job schedules, endpoints, authentication, request timeout
-(300 seconds), HTTP success/failure rules, and existing health scripts are unchanged.
-GitHub's existing backup cron workflow is unchanged. The consolidation runs on Render,
+The October and November 2026 consolidations left the 17 canonical job schedules and
+GitHub's backup cron workflow unchanged. The December 2026 merge (next section) moves
+six schedules by five minutes and updates that backup workflow to match. Endpoints,
+authentication, the 300-second request timeout, HTTP success/failure rules and the
+health scripts are unchanged throughout. The consolidation runs on Render,
 not ChatGPT scheduled tasks.
 
 ## Business runner merge (2026-12-20, four services to two)
@@ -45,7 +47,8 @@ other minute is rejected and the run fails without calling a job.
    Do not continue while any of them runs older code: it would ignore the switch and
    run its jobs a second time.
 2. Add `CARELINK_CRON_MERGE_FROM` to `carelink-cron-env`, at least one hour ahead and not
-   in the hour before 09:00 JST. Confirm all three services redeployed with it.
+   in the hour before 09:00 JST. Confirm all three services redeployed with it before that
+   instant. If that cannot be confirmed 15 minutes before, move the value to a later hour.
 3. After the switch, confirm in the logs: the two retired runners print `jobs=none`,
    `carelink-webhook-retry` prints the moved jobs, and 09:00 JST runs `booking-reminder` once.
 4. Suspend (do not delete) the two retired services. Check the next invoice: whether a
@@ -53,9 +56,22 @@ other minute is rejected and the run fails without calling a job.
 
 ### Rollback
 
-Resume the two services first and confirm they built this revision. Then remove
-`CARELINK_CRON_MERGE_FROM` between minute 52 and 59, so no slot falls between the two
-timetables. The previous owners and times return from the next hour.
+Never roll back by removing or changing `CARELINK_CRON_MERGE_FROM`: each service picks the
+change up at a different moment, so a job can be left without an owner (09:00 JST already
+skipped, 09:05 not yet resumed, and no reminder that day) or run twice.
+
+1. Resume the two services and confirm both run this revision with the current
+   `CARELINK_CRON_MERGE_FROM`. They print `jobs=none`.
+2. Add `CARELINK_CRON_MERGE_UNTIL` (also minute 52) to `carelink-cron-env`, at least one
+   hour ahead and not in the hour before 09:00 JST. Leave `CARELINK_CRON_MERGE_FROM` as is.
+   Until that instant nothing changes, whichever services already have the value.
+3. Confirm all three services redeployed with it before the instant; if that cannot be
+   confirmed 15 minutes before, move the value to a later hour. From the instant, the
+   previous owners and times are back. Slots before it stay with the merged runner, even
+   when a container starts late.
+
+To merge again later, set a new future `CARELINK_CRON_MERGE_FROM` and clear
+`CARELINK_CRON_MERGE_UNTIL` in one save, after the rollback instant has passed.
 
 ## Services before the merge (2026-11-13 to the switch above)
 

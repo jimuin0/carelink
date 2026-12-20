@@ -34,3 +34,82 @@
 - lint、React Compiler の負債検査、型検査 合格。Node 試験 109件 合格、`export-admin-schedules.mjs --check` 一致
 - 静的な契約試験 21件 合格、npm audit（moderate 以上）0件
 - 未実行：E2E と実 DB の契約試験。この変更は画面・DB を変えない。PR の CI で確かめてから取り込む
+
+## Claude経由のCodex判定（2026-12-20T18:49:09+09:00・22b202aa3511）
+
+- 判定（codex-review の台帳）: 不合格
+- 検査の種類・モデル・深さ: 最終（refs/remotes/origin/main の先端 57657e04b03932015a09fba7df05eff5c42534b3 から）・gpt-6.2-sol・high
+- 対象SHA: `22b202aa351173944766cb7bb419db5788c8842f`
+
+Codex の最終出力（全文）:
+
+````text
+{
+  "verdict": "fail",
+  "target_sha": "22b202aa351173944766cb7bb419db5788c8842f",
+  "summary": "必須試験はすべて合格しました。手順どおりに統合を戻す際、設定の反映時刻がサービス間でずれると、JST 9時台の予約リマインドが一度も実行されないことを再現したため、不合格です。",
+  "scope": "比較元 57657e04b03932015a09fba7df05eff5c42534b3 から対象 SHA までの全19ファイルを確認しました。作業コピーでは必須の Jest 165件と Node 6件、8日間11,520分の比較、切替前後の実行回数、予備ワークフローの模擬試験、戻し手順を検証しました。引継ぎ記録と対応履歴に過去の重大指摘はありませんでした。起動元が対象 SHA を Git から取り出し、外部通信を遮断した別コンテナで実ソケットを使う Python 8件と全体 Jest 20,018件を実行し、分岐15,921件の100%を確認した証跡を採用しました。Python の8件、SDK の認可読取、公開読取の GET・HEAD、PostgREST の HEAD 接続を対象 SHA の試験コードと照合しました。",
+  "findings": [
+    {
+      "id": "F-01",
+      "kind": "切替手順",
+      "severity": "high",
+      "detail": "docs/render-cron-consolidation.md:54 の戻し手順は、毎時52〜59分に設定を削除すれば翌時から旧担当に戻るとしています。08:52 JST に削除し、統合サービスには09:00までに反映され、旧サービスには09:05の起動後に反映される場合を検証すると、統合側は旧サービスに任せ、旧側は統合サービスに任せるため、呼び出しは0回でした。予約リマインドは9時台だけが送信対象なので、その日の送信が抜けます。設定の反映完了を各サービスで確認してから、共通の将来の予定時刻で担当を戻せる手順が必要です。"
+    },
+    {
+      "id": "F-02",
+      "kind": "切替手順",
+      "severity": "medium",
+      "detail": "設定が全サービスに同時に反映される場合も、毎時52分の削除はその時間の遅延起動に影響します。統合側が45分に threads-backfill を実行した後、旧側の50分枠が53分に起動すると、削除後の設定で同じ処理を再び呼ぶことを再現しました。Threads への二重投稿は確認していません。戻す前の時間枠には、遅延起動でも統合中の担当を維持する必要があります。"
+    },
+    {
+      "id": "F-03",
+      "kind": "文書整合",
+      "severity": "low",
+      "detail": "docs/render-cron-consolidation.md:3 の冒頭には既存のスケジュールと予備ワークフローが変わらないとあります。直後の節と実装では6件の時刻と予備ワークフローが変更されています。冒頭にどの統合時点の説明か明記すると、現行手順を読み違えずに済みます。"
+    }
+  ],
+  "tests": [
+    {
+      "command": "npx jest --coverage=false cron-dispatch cron-jobs-drift render-yaml-drift reminder-schedule booking-reminder claude-md-matches-code",
+      "result": "pass",
+      "sha": "22b202aa351173944766cb7bb419db5788c8842f"
+    },
+    {
+      "command": "node --test scripts/export-admin-schedules.test.mjs",
+      "result": "pass",
+      "sha": "22b202aa351173944766cb7bb419db5788c8842f"
+    },
+    {
+      "command": "codex-review-http test 22b202aa351173944766cb7bb419db5788c8842f",
+      "result": "pass",
+      "sha": "22b202aa351173944766cb7bb419db5788c8842f"
+    },
+    {
+      "command": "node --test --test-name-pattern='11,520|every switch hour' .codex-review/verify-cron.mjs",
+      "result": "pass",
+      "sha": "22b202aa351173944766cb7bb419db5788c8842f"
+    },
+    {
+      "command": "node --test --test-name-pattern='removing the setting|documented removal window' .codex-review/verify-cron.mjs",
+      "result": "fail",
+      "sha": "22b202aa351173944766cb7bb419db5788c8842f"
+    },
+    {
+      "command": "node --test .codex-review/check-backup-cron.mjs",
+      "result": "pass",
+      "sha": "22b202aa351173944766cb7bb419db5788c8842f"
+    },
+    {
+      "command": "node scripts/export-admin-schedules.mjs --check",
+      "result": "pass",
+      "sha": "22b202aa351173944766cb7bb419db5788c8842f"
+    },
+    {
+      "command": "git diff --check 57657e04b03932015a09fba7df05eff5c42534b3 22b202aa351173944766cb7bb419db5788c8842f",
+      "result": "pass",
+      "sha": "22b202aa351173944766cb7bb419db5788c8842f"
+    }
+  ]
+}
+````

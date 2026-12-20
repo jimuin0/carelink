@@ -3,7 +3,7 @@ import { spawnSync } from 'node:child_process';
 import { pathToFileURL } from 'node:url';
 import { join } from 'node:path';
 
-function run(script: string, args: string[], options: {at?: string; cutover?: string; merge?: string; fail?: string; mode?: string; render?: boolean} = {}) {
+function run(script: string, args: string[], options: {at?: string; cutover?: string; merge?: string; until?: string; fail?: string; mode?: string; render?: boolean} = {}) {
   const url = pathToFileURL(join(process.cwd(), 'scripts', script)).href;
   const program = `
     const RealDate = Date;
@@ -34,6 +34,7 @@ function run(script: string, args: string[], options: {at?: string; cutover?: st
       CARELINK_BASE_URL: 'https://carelink.example.invalid', CRON_SECRET: 'synthetic-fixture-token',
       CARELINK_CRON_DISPATCH_FROM: options.cutover ?? '2026-10-19T05:52:00Z',
       CARELINK_CRON_MERGE_FROM: options.merge ?? '',
+      CARELINK_CRON_MERGE_UNTIL: options.until ?? '',
       RENDER_SERVICE_ID: options.render ? 'synthetic-render-id' : '',
     },
   });
@@ -131,8 +132,17 @@ test('after the merge one run calls every due peer and the retired runners call 
   expect(retired.stdout).toContain('jobs=none');
   expect(retired.stdout).not.toContain('fixture request');
 });
-test('an unsafe merge minute fails without making a request', () => {
-  const r = run('cron-dispatch.mjs', ['quarter-hour'], {merge: '2026-10-19T06:00:00Z'});
+test('after a rollback instant the 9:05 JST reminder belongs to its previous runner only', () => {
+  const options = {merge: '2026-10-19T05:52:00Z', until: '2026-10-19T23:52:00Z'};
+  const single = run('cron-dispatch.mjs', ['quarter-hour'], {...options, at: '2026-10-20T00:00:20Z'});
+  const previous = run('cron-dispatch.mjs', ['hourly'], {...options, at: '2026-10-20T00:05:20Z'});
+  expect(single.status).toBe(0);
+  expect(single.stdout).not.toContain('booking-reminder');
+  expect(previous.status).toBe(0);
+  expect(previous.stdout).toContain('booking-reminder 成功: HTTP 200');
+});
+test.each(['merge', 'until'])('an unsafe %s minute fails without making a request', name => {
+  const r = run('cron-dispatch.mjs', ['quarter-hour'], {[name]: '2026-10-19T06:00:00Z'});
   expect(r.status).toBe(1);
   expect(r.stdout).not.toContain('fixture request');
 });

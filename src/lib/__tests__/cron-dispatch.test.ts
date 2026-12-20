@@ -196,6 +196,8 @@ test('merge time is inactive when absent and fails closed unless it is minute 52
   for (const value of ['2026-12-21T05:47:00Z', '2026-12-21T06:00:00Z', 'tomorrow']) {
     expect(() => mergeTime(value)).toThrow('Invalid CARELINK_CRON_MERGE_FROM');
   }
+  expect(mergeTime(undefined, 'CARELINK_CRON_MERGE_UNTIL')).toBe(Infinity);
+  expect(() => mergeTime('2026-12-21T06:00:00Z', 'CARELINK_CRON_MERGE_UNTIL')).toThrow('Invalid CARELINK_CRON_MERGE_UNTIL');
   // Every previous and new slot of an hour is over before the switch minute.
   for (const name of merged.jobs) {
     for (const schedule of [oldSchedule(name), newSchedule(name)]) {
@@ -248,4 +250,44 @@ test('after the merge the retired runners own nothing and the single runner star
   expect(dispatchPlan('calendar', jobs, new Date('2026-12-21T06:00:20Z'), 0, merge).jobs).toEqual([]);
   expect(missedJobs('quarter-hour', jobs, new Date('2026-12-21T00:00:00Z'), 0, merge).sort()).toEqual(nine);
   expect(missedJobs('calendar', jobs, new Date('2026-12-21T06:00:00Z'), 0, merge)).toEqual([]);
+});
+
+test('rollback at a shared instant runs every job exactly as often, including late starts', () => {
+  const day = Date.parse('2026-12-20T00:00:00Z'); // Sunday
+  const hour = 3_600_000;
+  const merge = day - 24 * hour + MERGE_MINUTE * 60_000;
+  // 23:52 UTC is 08:52 JST, right before the only run that sends reminders.
+  for (const h of [4, 5, 13, 16, 17, 21, 22, 23, 5 + 24 * 3]) {
+    const top = day + h * hour;
+    const until = top + MERGE_MINUTE * 60_000;
+    const counts = new Map<string, number>();
+    const expected = new Map<string, number>();
+    for (let t = top - 6 * hour; t < top + 12 * hour; t += 60_000) {
+      for (const name of merged.jobs) {
+        if (matchesSchedule(oldSchedule(name), new Date(t))) expected.set(name, (expected.get(name) || 0) + 1);
+      }
+      for (const runner of runners) {
+        if (!matchesSchedule(runner.schedule, new Date(t))) continue;
+        const owned = dispatchPlan(runner.name, jobs, new Date(t), 0, merge, until).jobs;
+        const late = new Date(t + startupWindowMs(runner.schedule) - 1000);
+        expect(dispatchPlan(runner.name, jobs, late, 0, merge, until).jobs).toEqual(owned);
+        // A service that has not received the value yet agrees until the instant,
+        // so staggered propagation before it changes nothing.
+        if (t < until) expect(dispatchPlan(runner.name, jobs, new Date(t), 0, merge).jobs).toEqual(owned);
+        for (const name of owned) counts.set(name, (counts.get(name) || 0) + 1);
+      }
+    }
+    expect(Object.fromEntries([...counts].sort())).toEqual(Object.fromEntries([...expected].sort()));
+  }
+}, 30000);
+test('a merge can be repeated after a rollback by moving the start and clearing the end', () => {
+  const merge = Date.parse('2026-12-20T05:52:00Z');
+  const until = Date.parse('2026-12-21T05:52:00Z');
+  const at = new Date('2026-12-22T00:00:20Z');
+  const again = Date.parse('2026-12-23T05:52:00Z');
+  // Old pair (already rolled back) and new start (not reached) give the same owners.
+  for (const runner of runners.filter(r => matchesSchedule(r.schedule, new Date('2026-12-22T00:00:00Z')))) {
+    expect(dispatchPlan(runner.name, jobs, at, 0, again).jobs).toEqual(dispatchPlan(runner.name, jobs, at, 0, merge, until).jobs);
+  }
+  expect(missedJobs('quarter-hour', jobs, new Date('2026-12-22T00:00:00Z'), 0, merge, until)).toEqual(['webhook-retry', 'flag-reviews']);
 });
