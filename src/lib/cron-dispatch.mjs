@@ -14,13 +14,17 @@ export const DISPATCH_GROUPS = [
       'hpb-menu-scrape', 'schema-drift-check', 'threads-token-refresh'] },
 ];
 
-// Runners retired by the merge. Until the merge instant they keep their jobs at
-// the previous times; from that instant until CARELINK_CRON_MERGE_UNTIL
-// (rollback, normally absent) they do nothing. Keep these until both
-// Render services are suspended and rollback is no longer needed.
+// Runners retired by the merge. Until CARELINK_CRON_MERGE_FROM, and again from
+// CARELINK_CRON_MERGE_UNTIL (rollback, normally absent), they own their jobs at
+// the previous times. In between they own only `jobs`, also at the previous times.
+// booking-reminder stays there as a guard: whatever values the services hold, the
+// 9:05 JST run still happens while this service is active, so a failed deploy can
+// never leave the day without reminders. The second call cannot send twice: the
+// route claims each (booking, date, kind) through a unique key.
+// Keep both until their Render services are suspended and rollback is not needed.
 export const MERGED_RUNNERS = [
   { name: 'hourly', service: 'carelink-booking-reminder', schedule: '5,50 * * * *', legacy: 'booking-reminder',
-    beforeMerge: ['booking-reminder', 'threads-backfill'], jobs: [] },
+    beforeMerge: ['booking-reminder', 'threads-backfill'], jobs: ['booking-reminder'] },
   { name: 'calendar', service: 'carelink-daily-summary', schedule: '0,10,20,25,40 * * * *', legacy: 'daily-summary',
     beforeMerge: ['daily-summary', 'customer-segment', 'review-request', 'sync-google-ratings',
       'onboarding-followup', 'birthday-coupon', 'favorites-digest', 'weekly-report',
@@ -78,17 +82,17 @@ export function cutoverTime(value, name = 'CARELINK_CRON_DISPATCH_FROM') {
   return Date.parse(value);
 }
 
-// The merge also moves six jobs by five minutes. Minute 52 is after every
-// previous and new slot of the hour (last: :50 and :45) and before the next
-// hour's first slot, so no job is lost or run twice across the switch. Any
-// other minute could fall between a job's previous and new time: fail closed.
-export const MERGE_MINUTE = 52;
-// Rollback uses the same rule through CARELINK_CRON_MERGE_UNTIL: a future instant
-// that every service already knows, never the removal of a value. Removal takes
-// effect service by service, so for a while nobody (or both sides) would own a job.
+// The switch and the rollback are allowed only at 01:52 UTC (10:52 JST).
+// - Minute 52 is after every previous and new slot of the hour and before the next
+//   hour, so no job falls between its previous and new time.
+// - 10:52 JST is after the day's reminders and more than three hours before the next
+//   daily or weekly job, which leaves time to repair a service whose deploy failed.
+// Anything else fails closed. Both instants are values every service knows in
+// advance; removing or moving one takes effect service by service, so never do it.
+export const SWITCH_UTC = '01:52';
 export function mergeTime(value, name = 'CARELINK_CRON_MERGE_FROM') {
   const at = cutoverTime(value, name);
-  if (at !== Infinity && new Date(at).getUTCMinutes() !== MERGE_MINUTE) {
+  if (at !== Infinity && new Date(at).toISOString().slice(11, 16) !== SWITCH_UTC) {
     throw new Error(`Invalid ${name}`);
   }
   return at;
@@ -162,7 +166,8 @@ function dueJobs(group, jobs, slot, cutover, merge, until) {
   const at = slot.getTime();
   const merged = at >= cutover && at >= merge && at < until;
   const names = at < cutover ? [group.legacy] : merged ? group.jobs : group.beforeMerge;
-  return names.map(name => registryJob(name, jobs, !merged))
+  const previousTimes = !merged || MERGED_RUNNERS.includes(group);
+  return names.map(name => registryJob(name, jobs, previousTimes))
     .filter(job => matchesSchedule(job.schedule, slot)).map(job => job.name);
 }
 

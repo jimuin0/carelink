@@ -7,6 +7,9 @@ async function main() {
   const cutover = cutoverTime(process.env.CARELINK_CRON_DISPATCH_FROM);
   const merge = mergeTime(process.env.CARELINK_CRON_MERGE_FROM);
   const until = mergeTime(process.env.CARELINK_CRON_MERGE_UNTIL, 'CARELINK_CRON_MERGE_UNTIL');
+  // Not secret: the operator compares these between services before a switch.
+  const at = value => (value === Infinity ? 'none' : new Date(value).toISOString());
+  console.log(`[cron-dispatch] ${process.argv[2]} merge_from=${at(merge)} merge_until=${at(until)}`);
   let plan;
   try {
     plan = dispatchPlan(process.argv[2], jobs, new Date(), cutover, merge, until);

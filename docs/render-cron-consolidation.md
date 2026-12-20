@@ -35,43 +35,56 @@ move five minutes onto a quarter-hour tick (approved by the owner on 2026-12-20)
 
 Ownership and times both switch at `CARELINK_CRON_MERGE_FROM`, decided by the nominal
 slot. While it is absent every service keeps its previous jobs and times, so deploying
-the code changes nothing. The value must be minute 52 (`YYYY-MM-DDTHH:52:00Z`): every
-previous and new slot of the hour is then over and the next hour has not begun. Any
-other minute is rejected and the run fails without calling a job.
+the code changes nothing. `CARELINK_CRON_MERGE_UNTIL` switches back the same way.
+
+Both values must be 01:52 UTC, which is 10:52 JST (`YYYY-MM-DDT01:52:00Z`); anything else
+is rejected and the run fails without calling a job. That instant is after the day's
+reminders, between two slots, and more than three hours before the next daily or weekly
+job, so a service whose deploy failed can be repaired before anything once-a-day is due.
+
+While `carelink-booking-reminder` is active it calls `booking-reminder` at :05 even when
+merged. Services that hold different values could otherwise each leave 9 o'clock JST to
+the other. The extra call cannot send twice (`sent_reminders` has a unique key on booking,
+date and kind); it ends when the service is suspended.
+
+### Rules for both directions
+
+- Set a value at least two hours ahead. Every run logs `merge_from=… merge_until=…`.
+  Wait for a run of each of the three services and confirm the two values are identical.
+- Never move or remove a value that has been saved, even if a deploy failed: services
+  would hold different instants. Redeploy the failed service with the same value instead.
+- If a service still differs after the instant, keep repairing that service until 14:00
+  JST. From 14:25 JST (Wednesday) or 15:00 JST (other days) a daily or weekly job could be
+  without an owner; until the values match, run each such job by hand at its time with
+  `node scripts/cron-call.mjs <job>`, after the owner's confirmation. Reminders are covered
+  by the guard above.
 
 ### Switch procedure (each production step needs the owner's confirmation)
 
 1. Merge the code with `CARELINK_CRON_MERGE_FROM` absent. The Blueprint no longer defines
    `carelink-booking-reminder` and `carelink-daily-summary`; that alone does not stop or
-   delete them. Confirm both still run and all three business services built this revision.
-   Do not continue while any of them runs older code: it would ignore the switch and
-   run its jobs a second time.
-2. Add `CARELINK_CRON_MERGE_FROM` to `carelink-cron-env`, at least one hour ahead and not
-   in the hour before 09:00 JST. Confirm all three services redeployed with it before that
-   instant. If that cannot be confirmed 15 minutes before, move the value to a later hour.
-3. After the switch, confirm in the logs: the two retired runners print `jobs=none`,
-   `carelink-webhook-retry` prints the moved jobs, and 09:00 JST runs `booking-reminder` once.
+   delete them. Confirm in the logs that all three business services print
+   `merge_from=none merge_until=none`. Do not continue while one prints no such line: it
+   runs older code, would ignore the switch and run its jobs a second time.
+2. Add `CARELINK_CRON_MERGE_FROM` to `carelink-cron-env` and follow the rules above.
+3. After the instant, confirm in the logs that `carelink-webhook-retry` prints the moved
+   jobs, `carelink-daily-summary` prints `jobs=none`, and `carelink-booking-reminder` prints
+   only the :05 guard. Confirm the next 09:00 JST run called `booking-reminder`, and that
+   the daily jobs of one full day succeeded.
 4. Suspend (do not delete) the two retired services. Check the next invoice: whether a
    suspended cron still incurs the minimum charge is not documented.
 
 ### Rollback
 
-Never roll back by removing or changing `CARELINK_CRON_MERGE_FROM`: each service picks the
-change up at a different moment, so a job can be left without an owner (09:00 JST already
-skipped, 09:05 not yet resumed, and no reminder that day) or run twice.
+1. Resume the two services. Confirm they print the same `merge_from` as
+   `carelink-webhook-retry`. From here the reminder guard is active again.
+2. Add `CARELINK_CRON_MERGE_UNTIL` and follow the rules above. Leave
+   `CARELINK_CRON_MERGE_FROM` as it is. From the instant the previous owners and times are
+   back; earlier slots stay with the merged runner, even when a container starts late.
 
-1. Resume the two services and confirm both run this revision with the current
-   `CARELINK_CRON_MERGE_FROM`. They print `jobs=none`.
-2. Add `CARELINK_CRON_MERGE_UNTIL` (also minute 52) to `carelink-cron-env`, at least one
-   hour ahead and not in the hour before 09:00 JST. Leave `CARELINK_CRON_MERGE_FROM` as is.
-   Until that instant nothing changes, whichever services already have the value.
-3. Confirm all three services redeployed with it before the instant; if that cannot be
-   confirmed 15 minutes before, move the value to a later hour. From the instant, the
-   previous owners and times are back. Slots before it stay with the merged runner, even
-   when a container starts late.
-
-To merge again later, set a new future `CARELINK_CRON_MERGE_FROM` and clear
-`CARELINK_CRON_MERGE_UNTIL` in one save, after the rollback instant has passed.
+To merge again later, after the rollback instant has passed, set a new future
+`CARELINK_CRON_MERGE_FROM` and clear `CARELINK_CRON_MERGE_UNTIL` in one save, then follow the
+rules above. Both the old pair and the new one mean "not merged" until the new instant.
 
 ## Services before the merge (2026-11-13 to the switch above)
 
