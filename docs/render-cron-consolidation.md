@@ -45,7 +45,7 @@ job, so a service whose deploy failed can be repaired before anything once-a-day
 While `carelink-booking-reminder` is active it calls `booking-reminder` at :05 even when
 merged. Services that hold different values could otherwise each leave 9 o'clock JST to
 the other. The extra call cannot send twice (`sent_reminders` has a unique key on booking,
-date and kind); it ends when the service is suspended.
+date and kind); it ends when the service no longer exists.
 
 ### Rules for both directions
 
@@ -71,14 +71,26 @@ date and kind); it ends when the service is suspended.
    jobs, `carelink-daily-summary` prints `jobs=none`, and `carelink-booking-reminder` prints
    only the :05 guard. Confirm the next 09:00 JST run called `booking-reminder`, and that
    the daily jobs of one full day succeeded.
-4. Suspend (do not delete) the two retired services. Check the next invoice: whether a
-   suspended cron still incurs the minimum charge is not documented.
+4. Retire the two services. The plan was to suspend them; on 2026-12-21 the owner chose to
+   delete them instead (both deleted about 12:10 JST, after `carelink-webhook-retry` had run
+   the moved jobs from 11:00 JST, including `booking-reminder`). Only
+   `carelink-webhook-retry` and `carelink-health-check` remain in the Blueprint. Check the
+   next invoice for the saving.
 
 ### Rollback
 
-1. Resume the two services. Confirm they print the same `merge_from` as
-   `carelink-webhook-retry`. From here the reminder guard is active again.
-2. Add `CARELINK_CRON_MERGE_UNTIL` and follow the rules above. Leave
+The two services were deleted, so they must be recreated first. Every step changes
+production and needs the owner's confirmation.
+
+1. Restore their two entries in `render.yaml` from `git show abe6963^1:render.yaml`
+   (`carelink-booking-reminder`: `5,50 * * * *`, `node scripts/cron-dispatch.mjs hourly`;
+   `carelink-daily-summary`: `0,10,20,25,40 * * * *`, `node scripts/cron-dispatch.mjs
+   calendar`; both oregon, `fromGroup: carelink-cron-env`). Keep the drift tests in step,
+   merge, then sync the `carelink` Blueprint so Render creates them. They join
+   `carelink-cron-env`, so they receive the saved `CARELINK_CRON_MERGE_FROM`.
+2. Confirm they print the same `merge_from` as `carelink-webhook-retry`. From here the
+   reminder guard is active again.
+3. Add `CARELINK_CRON_MERGE_UNTIL` and follow the rules above. Leave
    `CARELINK_CRON_MERGE_FROM` as it is. From the instant the previous owners and times are
    back; earlier slots stay with the merged runner, even when a container starts late.
 
