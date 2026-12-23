@@ -1,6 +1,6 @@
 # LINE相談の担当者が無効なとき、通知が黙って止まる作りを直す（受け渡し記録）
 
-- リポジトリ：jimuin0/carelink　ブランチ：claude/line-operator-alert-1223（比較元 origin/main 74b6a9a0）
+- リポジトリ：jimuin0/carelink　ブランチ：claude/line-operator-alert-1223（比較元 origin/main 6e1ade5f。当初は 74b6a9a0）
 - 論理変更ID：line-operator-alert-1223
 - 依頼（2026-12-23・別セッション経由の本人の作業）：担当者（`line_support_settings.operator_id`）の `profiles.is_platform_admin` が false になると、`claim_line_support_delivery` が `operator_draft` を `superseded` にして NULL を返すだけで誰にも知らせない。黙って取り消さず、既存の警告の経路と管理画面で気づけるようにする。下書きは失わない。権限を外す操作のときにも気づけるようにする。担当者が有効なときの動き・お客様への自動返信・二重送信の防止は変えない。
 - リスク：高（DB マイグレーション・外部送信・権限の変更に反応するトリガー）。マージ・本番適用・実送信は本人の確認が要る。
@@ -40,7 +40,8 @@
 - `npm run test:coverage:ci`：928 スイート・20,041 件合格、branches 100%。
 - `npm run lint`・`npm run lint:debt`・`npx tsc --noEmit`・CI の `node --test` 一式・静的マイグレーション契約：合格。
 - 画面：合成データだけのプレビューで、警告・「担当者へ未通知」・保存済みの返信案の表示をパソコン幅と375px幅で確認（横はみ出しなし）。
-- E2E・Production Build：手元では未実行。PR の CI で確かめる。
-- `npm audit --audit-level=moderate`：**不合格**（axios・es-toolkit・parse5 の新しい公表。依存は変えておらず main も同じ版）。この PR には混ぜず別の作業で直す。直るまで PR の Security Audit は赤になる。
+- E2E・Production Build：手元では未実行。PR の CI（9a7e1816）で合格。
+- `npm audit --audit-level=moderate`：当初は不合格（axios・es-toolkit・parse5 の新しい公表。この変更とは無関係）。jimuin0/carelink#1039 が main に入った後、main を取り込んで合格（0件）。
+- main の取り込み（2026-12-23、6e1ade5f）：取り込んだのは依存の更新と記録だけで、この PR の差分は取り込みの前後で同じ（`git patch-id --verbatim` が 31750696c6f4c3494e7a61fe93eff8983df050d4 で一致、変更ファイルの一覧も一致）。取り込み後に上の手元の検査と DB の試験を全部流し直して合格。
 - 重なり：オープン中の jimuin0/carelink#1033 が `scripts/check-line-support-concurrency.mjs` の先頭（import）を変える。後からマージする方が最新の main に載せ直す。
 - 独立検査：本人明示により未実施（2026-12-23。1日の上限で始められず保留 → 本人が省略を指示。`line-operator-alert-1223.progress.md`）。
