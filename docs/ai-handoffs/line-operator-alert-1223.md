@@ -43,3 +43,4 @@
 - E2E・Production Build：手元では未実行。PR の CI で確かめる。
 - `npm audit --audit-level=moderate`：**不合格**（axios・es-toolkit・parse5 の新しい公表。依存は変えておらず main も同じ版）。この PR には混ぜず別の作業で直す。直るまで PR の Security Audit は赤になる。
 - 重なり：オープン中の jimuin0/carelink#1033 が `scripts/check-line-support-concurrency.mjs` の先頭（import）を変える。後からマージする方が最新の main に載せ直す。
+- 独立検査：本人明示により未実施（2026-12-23。1日の上限で始められず保留 → 本人が省略を指示。`line-operator-alert-1223.progress.md`）。
