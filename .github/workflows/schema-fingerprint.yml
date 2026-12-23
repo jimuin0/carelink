@@ -31,7 +31,38 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  # 同じ中身への全部の検査を1回にする。PR で合格した中身と取り込み後の中身（tree）が
+  # 同じと確かめられた push だけ verify を省く。判定の条件は scripts/ci-reuse-pr-result.mjs。
+  # 中身が違う・直接の push・確かめられない・この job の失敗では、従来どおり全部流す。
+  reuse:
+    name: Reuse the PR result
+    if: github.event_name == 'push'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    # 判定できないこと自体は不合格ではない。全部流して、合否は verify で決める。
+    continue-on-error: true
+    permissions:
+      contents: read
+      actions: read
+      pull-requests: read
+    outputs:
+      reuse: ${{ steps.decide.outputs.reuse }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - id: decide
+        run: node scripts/ci-reuse-pr-result.mjs
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REUSE_WORKFLOW: schema-fingerprint.yml
+          REUSE_JOBS: verify
+
   verify:
+    needs: [reuse]
+    # PR では reuse が skipped、判定の失敗時は出力が空になる。どちらも検査を流す。
+    if: ${{ !cancelled() && needs.reuse.outputs.reuse != 'true' }}
     runs-on: ubuntu-latest
     timeout-minutes: 20
     services:
