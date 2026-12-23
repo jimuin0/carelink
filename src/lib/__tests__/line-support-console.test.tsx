@@ -59,3 +59,23 @@ test('a verified recipient cannot enable live mode while runtime settings are mi
 test('both configured runtime and verified recipient are needed to enable the activation control',async()=>{
  (global.fetch as jest.Mock).mockResolvedValue(response({...list,settings:{...list.settings,recipient_verified:true}}));render(<LineSupportConsole/>);await screen.findByRole('button',{name:/相談 10000000/});expect(screen.getByRole('button',{name:'自動案内と通知を有効にする'})).toBeEnabled();
 });
+
+test('a revoked operator is explained, cannot be activated, and unnotified cases stay visible',async()=>{
+ const revoked={...list,settings:{...list.settings,rollout:'live',recipient_verified:true,operator_active:false},conversations:[{...conversation,operator_notice:true}]};
+ (global.fetch as jest.Mock).mockResolvedValue(response(revoked));render(<LineSupportConsole/>);
+ expect(await screen.findByRole('alert')).toHaveTextContent('LINE相談の担当者に運営の権限がありません。');
+ expect(screen.queryByText('本人LINEの通知先を確認済み')).not.toBeInTheDocument();expect(screen.getByText(/返信案の本人LINEへの通知は止まっています/)).toBeInTheDocument();
+ expect(screen.getByRole('button',{name:'自動案内と通知を有効にする'})).toBeDisabled();
+ const button=screen.getByRole('button',{name:/担当者へ未通知/});
+ (global.fetch as jest.Mock).mockResolvedValueOnce(response({...detail,events:[{...detail.events[0],operator_notice:true}]}));fireEvent.click(button);
+ expect(await screen.findByText(/担当者が無効だったため、本人LINEへは通知していません/)).toBeInTheDocument();expect(screen.getByText('確認いたします。')).toBeInTheDocument();
+});
+test('live mode without an operator is explained, and an active operator or an older database shows no alert',async()=>{
+ (global.fetch as jest.Mock).mockResolvedValue(response({...list,settings:{...list.settings,rollout:'live',operator_active:false}}));
+ const first=render(<LineSupportConsole/>);expect(await screen.findByRole('alert')).toHaveTextContent('LINE相談の担当者が連携されていません。');first.unmount();
+ for(const extra of [{operator_active:true},{}]){
+  (global.fetch as jest.Mock).mockResolvedValue(response({...list,settings:{...list.settings,rollout:'live',recipient_verified:true,...extra}}));
+  const view=render(<LineSupportConsole/>);await screen.findByRole('button',{name:/相談 10000000/});
+  expect(screen.queryByRole('alert')).not.toBeInTheDocument();expect(screen.getByText('本人LINEの通知先を確認済み')).toBeInTheDocument();view.unmount();
+ }
+});

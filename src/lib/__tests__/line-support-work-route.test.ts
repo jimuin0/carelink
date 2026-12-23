@@ -1,7 +1,8 @@
 /** @jest-environment @stryker-mutator/jest-runner/jest-env/node */
 jest.mock('@/lib/cron-auth',()=>({checkCronAuth:jest.fn(()=>null)}));
 jest.mock('@/lib/with-route',()=>({serverError:jest.fn(()=>new Response('{}',{status:500}))}));
-jest.mock('@/lib/line-support-store',()=>({lineSupportRpc:jest.fn()}));
+jest.mock('@/lib/line-support-store',()=>({lineSupportRpc:jest.fn(),supportJobSchema:{}}));
+jest.mock('@/lib/line-support-operator-notice',()=>({deliverLineSupportOperatorNotice:jest.fn()}));
 jest.mock('@/lib/line-support-processor',()=>({processLineSupportEvent:jest.fn()}));
 jest.mock('@/lib/line-support-delivery',()=>({dispatchLineSupportDelivery:jest.fn()}));
 import { POST } from '@/app/api/line/support-work/route';
@@ -9,6 +10,7 @@ import { checkCronAuth } from '@/lib/cron-auth';
 import { lineSupportRpc } from '@/lib/line-support-store';
 import { processLineSupportEvent } from '@/lib/line-support-processor';
 import { dispatchLineSupportDelivery } from '@/lib/line-support-delivery';
+import { deliverLineSupportOperatorNotice } from '@/lib/line-support-operator-notice';
 const rpc=lineSupportRpc as jest.Mock;const originalEnv={...process.env};
 const delivery='10000000-0000-4000-8000-000000000001';
 function request(body:unknown={eventId:'event'}){return new Request('https://example.test/api/line/support-work',{method:'POST',body:JSON.stringify(body)});}
@@ -46,4 +48,22 @@ test.each(['failed','unknown'])('real queue adapter retries the reopened fallbac
  const ack=jest.fn(),retry=jest.fn();
  await consumeLineSupport({messages:[{body:{eventId:'event'},ack,retry}]},{CRON_SECRET:'synthetic-local-worker-credential'},null,request=>POST(request));
  expect(ack).not.toHaveBeenCalled();expect(retry).toHaveBeenCalledWith({delaySeconds:120});
+});
+
+test('an invalid operator is reported once the draft is saved, without a queue retry',async()=>{
+ rpc.mockResolvedValueOnce({state:'done',rollout:'live',delivery_id:null,operator_notice:true});
+ expect((await POST(request())).status).toBe(200);
+ expect(deliverLineSupportOperatorNotice).toHaveBeenCalledTimes(1);expect(deliverLineSupportOperatorNotice).toHaveBeenCalledWith('event');
+ expect(dispatchLineSupportDelivery).not.toHaveBeenCalled();
+});
+test('an operator revoked after preparation is reported after the claim is refused',async()=>{
+ rpc.mockResolvedValueOnce({state:'done',rollout:'live',delivery_id:delivery,operator_notice:false}).mockResolvedValueOnce({state:'done',rollout:'live',delivery_id:null,operator_notice:true});
+ (dispatchLineSupportDelivery as jest.Mock).mockResolvedValueOnce('not_attempted');
+ expect((await POST(request())).status).toBe(200);
+ expect(deliverLineSupportOperatorNotice).toHaveBeenCalledTimes(1);expect(deliverLineSupportOperatorNotice).toHaveBeenCalledWith('event');
+});
+test('a valid operator never raises a notice',async()=>{
+ rpc.mockResolvedValueOnce({state:'done',rollout:'live',delivery_id:delivery,operator_notice:false}).mockResolvedValueOnce({state:'done',rollout:'live',delivery_id:null,operator_notice:false});
+ (dispatchLineSupportDelivery as jest.Mock).mockResolvedValueOnce('accepted');
+ expect((await POST(request())).status).toBe(200);expect(deliverLineSupportOperatorNotice).not.toHaveBeenCalled();
 });
