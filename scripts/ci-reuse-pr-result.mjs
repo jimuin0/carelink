@@ -18,10 +18,23 @@ import { pathToFileURL } from 'node:url';
 const SHA = /^[0-9a-f]{40}$/;
 const run = (reason) => ({ reuse: false, reason });
 
-/** 一覧が全件そろっていると確かめて返す。欠け・途切れ・形の違いは例外にする（全部流す）。 */
-function complete(list, total) {
+/** 一覧が全件そろっていると確かめて返す。欠け・途切れ・重複・形の違いは例外にする（全部流す）。 */
+function complete(list, total, keys) {
   if (!Array.isArray(list) || !Number.isInteger(total) || list.length !== total) throw new Error('一覧が全件ではない');
+  for (const key of keys) {
+    // 件数が合っていても、同じ記録が2回あると別の記録（失敗など）が隠れる。
+    if (!list.every((x) => Number.isInteger(x?.[key])) || new Set(list.map((x) => x[key])).size !== total) {
+      throw new Error('一覧に重複か番号の欠けがある');
+    }
+  }
   return list;
+}
+
+/** GitHub の日時（UTC）として実在するものだけを認める。 */
+function isTimestamp(value) {
+  if (typeof value !== 'string' || !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$/.test(value)) return false;
+  const time = new Date(value);
+  return !Number.isNaN(time.getTime()) && time.toISOString() === value.replace('Z', '.000Z');
 }
 
 async function check({ api, eventName, event, repo, workflow, jobs, wait = async () => {} }) {
@@ -44,7 +57,7 @@ async function check({ api, eventName, event, repo, workflow, jobs, wait = async
     if (attempt) await wait();
     const listed = await api(`commits/${after}/pulls?per_page=100`);
     if (!Array.isArray(listed) || listed.length >= 100) return run('PR の一覧を全件確かめられない');
-    pulls = listed.filter((pr) => pr.merged_at && pr.merge_commit_sha === after && pr.base?.ref === 'main');
+    pulls = listed.filter((pr) => isTimestamp(pr.merged_at) && pr.merge_commit_sha === after && pr.base?.ref === 'main');
     if (pulls.length) break;
   }
   if (pulls.length !== 1) return run('この push を生んだ PR を1件に決められない（直接の push など）');
@@ -63,7 +76,7 @@ async function check({ api, eventName, event, repo, workflow, jobs, wait = async
   }
 
   const found = await api(`actions/workflows/${workflow}/runs?event=pull_request&head_sha=${head}&per_page=100`);
-  const runs = complete(found.workflow_runs, found.total_count);
+  const runs = complete(found.workflow_runs, found.total_count, ['id', 'run_number']);
   if (!runs.length) return run('PR の検査の記録が無い');
   for (const r of runs) {
     if (
@@ -78,9 +91,8 @@ async function check({ api, eventName, event, repo, workflow, jobs, wait = async
     if (r.status !== 'completed' || r.conclusion !== 'success' || r.run_attempt !== 1) {
       return run('PR の検査に、1回目で合格していないものがある');
     }
-    if (!Number.isInteger(r.id)) return run('PR の検査の番号を確かめられない');
     const listed = await api(`actions/runs/${r.id}/jobs?filter=all&per_page=100`);
-    const ran = complete(listed.jobs, listed.total_count);
+    const ran = complete(listed.jobs, listed.total_count, ['id']);
     for (const name of jobs) {
       const same = ran.filter((job) => job.name === name);
       if (same.length !== 1 || same[0].status !== 'completed' || same[0].conclusion !== 'success' || same[0].head_sha !== head) {

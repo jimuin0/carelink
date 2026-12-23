@@ -38,6 +38,7 @@ function good() {
     runs: [
       {
         id: 5,
+        run_number: 50,
         run_attempt: 1,
         path: '.github/workflows/schema-fingerprint.yml',
         event: 'pull_request',
@@ -48,7 +49,7 @@ function good() {
         conclusion: 'success',
       },
     ] as Json[],
-    jobs: [{ name: 'verify', status: 'completed', conclusion: 'success', head_sha: HEAD }] as Json[],
+    jobs: [{ id: 500, name: 'verify', status: 'completed', conclusion: 'success', head_sha: HEAD }] as Json[],
     /** 一覧の全件数と、返ってきた件数の差。 */
     missingRuns: 0,
     missingJobs: 0,
@@ -102,9 +103,9 @@ describe('PR の合格を使って main の検査を省く判定', () => {
     ['PR の検査の記録が無い', (s) => (s.runs = []), '記録が無い'],
     ['PR の検査が失敗', (s) => (s.runs[0].conclusion = 'failure'), '1回目で合格していない'],
     ['PR の検査が実行中', (s) => Object.assign(s.runs[0], { status: 'in_progress', conclusion: null }), '1回目で合格していない'],
-    ['同じ先頭の新しい検査が失敗', (s) => s.runs.unshift({ ...s.runs[0], id: 6, conclusion: 'failure' }), '1回目で合格していない'],
-    ['同じ先頭の古い検査が失敗', (s) => s.runs.push({ ...s.runs[0], id: 6, conclusion: 'failure' }), '1回目で合格していない'],
-    ['同じ先頭の検査が取り消し', (s) => s.runs.push({ ...s.runs[0], id: 6, conclusion: 'cancelled' }), '1回目で合格していない'],
+    ['同じ先頭の新しい検査が失敗', (s) => s.runs.unshift({ ...s.runs[0], id: 6, run_number: 60, conclusion: 'failure' }), '1回目で合格していない'],
+    ['同じ先頭の古い検査が失敗', (s) => s.runs.push({ ...s.runs[0], id: 6, run_number: 60, conclusion: 'failure' }), '1回目で合格していない'],
+    ['同じ先頭の検査が取り消し', (s) => s.runs.push({ ...s.runs[0], id: 6, run_number: 60, conclusion: 'cancelled' }), '1回目で合格していない'],
     ['やり直して合格した', (s) => (s.runs[0].run_attempt = 2), '1回目で合格していない'],
     ['やり直しの回数が分からない', (s) => delete s.runs[0].run_attempt, '1回目で合格していない'],
     ['別の枝の検査', (s) => (s.runs[0].head_branch = 'other'), 'この PR のものと確かめられない'],
@@ -119,6 +120,13 @@ describe('PR の合格を使って main の検査を省く判定', () => {
     ['PR の一覧が途切れている', (s) => (s.pulls = Array(100).fill(s.pulls[0])), 'PR の一覧を全件確かめられない'],
     ['検査の一覧が途切れている', (s) => (s.missingRuns = 1), '一覧が全件ではない'],
     ['ジョブの一覧が途切れている', (s) => (s.missingJobs = 1), '一覧が全件ではない'],
+    ['検査の一覧で同じ記録が重複している', (s) => s.runs.push({ ...s.runs[0] }), '一覧に重複か番号の欠けがある'],
+    ['検査の一覧で実行の番号が重複している', (s) => s.runs.push({ ...s.runs[0], id: 6 }), '一覧に重複か番号の欠けがある'],
+    ['検査の番号が欠けている', (s) => delete s.runs[0].id, '一覧に重複か番号の欠けがある'],
+    ['ジョブの一覧で同じ記録が重複している', (s) => s.jobs.push({ ...s.jobs[0], name: 'other' }), '一覧に重複か番号の欠けがある'],
+    ['取り込みの日時が日時ではない', (s) => (s.pulls[0].merged_at = 'yes'), 'PR を1件に決められない'],
+    ['取り込みの日時が実在しない', (s) => (s.pulls[0].merged_at = '2026-02-30T00:00:00Z'), 'PR を1件に決められない'],
+    ['取り込みの日時に時差が無い', (s) => (s.pulls[0].merged_at = '2026-01-01T00:00:00'), 'PR を1件に決められない'],
     ['PR で対象のジョブが省略された', (s) => (s.jobs[0].conclusion = 'skipped'), '「verify」の合格を確かめられない'],
     ['PR に対象のジョブが無い', (s) => (s.jobs = []), '「verify」の合格を確かめられない'],
     ['コミットの API が失敗', (s) => (s.failing = `commits/${AFTER}`), 'GitHub API 500'],
@@ -190,5 +198,9 @@ describe('schema-fingerprint.yml の配線', () => {
     expect(workflow).toContain("if: github.event_name == 'push'");
     expect(workflow).toContain('reuse: ${{ steps.decide.outputs.reuse }}');
     expect(workflow).toContain('REUSE_JOBS: verify\n');
+    // 判定の job が失敗・時間切れでも、ワークフローを赤にせず verify を流す。
+    const reuse = workflow.slice(workflow.indexOf('\n  reuse:\n'), workflow.indexOf('\n  verify:\n'));
+    expect(reuse).toMatch(/\n {4}timeout-minutes: 5\n/);
+    expect(reuse).toMatch(/\n {4}continue-on-error: true\n/);
   });
 });

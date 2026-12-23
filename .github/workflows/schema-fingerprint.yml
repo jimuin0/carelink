@@ -39,6 +39,8 @@ jobs:
     if: github.event_name == 'push'
     runs-on: ubuntu-latest
     timeout-minutes: 5
+    # 判定できないこと自体は不合格ではない。全部流して、合否は verify で決める。
+    continue-on-error: true
     permissions:
       contents: read
       actions: read
