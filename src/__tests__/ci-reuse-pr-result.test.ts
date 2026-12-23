@@ -2,15 +2,14 @@
  * @jest-environment node
  *
  * main への push で検査を省く判定（scripts/ci-reuse-pr-result.mjs）の試験。
- * 実際のスクリプトを別プロセスで起動し、手元の偽の GitHub API に対して判定させる。
+ * 判定は偽の GitHub API の応答に対して行い、出力までの配線は別プロセスで起動して確かめる。
  * 省けるのは「PR で合格した中身と同じ」と確かめられたときだけで、他は必ず全部流す。
  */
-import { spawn } from 'node:child_process';
+import { spawnSync } from 'node:child_process';
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
-import { createServer } from 'node:http';
-import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { decide } from '../../scripts/ci-reuse-pr-result.mjs';
 
 const root = join(__dirname, '../..');
 const repo = 'example/app';
@@ -54,63 +53,37 @@ function good() {
 }
 type State = ReturnType<typeof good>;
 
-async function judge(state: State) {
-  const routes: [string, unknown][] = [
-    [`/commits/${AFTER}/pulls`, state.pulls],
-    [`/commits/${AFTER}`, state.merged],
-    [`/commits/${HEAD}`, state.head],
-    [`/compare/${BEFORE}...${HEAD}`, state.compare],
-    ['/actions/workflows/schema-fingerprint.yml/runs', { workflow_runs: state.runs }],
-    ['/actions/runs/5/jobs', { jobs: state.jobs }],
-  ];
-  const server = createServer((req, res) => {
-    const path = (req.url ?? '').split('?')[0].replace(`/repos/${repo}`, '');
-    const hit = routes.find(([route]) => route === path);
-    if (!hit || (state.failing && path.includes(state.failing))) {
-      res.writeHead(500).end('{}');
-      return;
-    }
-    res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify(hit[1]));
+function judge(state: State) {
+  const routes: Record<string, unknown> = {
+    [`commits/${AFTER}/pulls`]: state.pulls,
+    [`commits/${AFTER}`]: state.merged,
+    [`commits/${HEAD}`]: state.head,
+    [`compare/${BEFORE}...${HEAD}`]: state.compare,
+    'actions/workflows/schema-fingerprint.yml/runs': { workflow_runs: state.runs },
+    'actions/runs/5/jobs': { jobs: state.jobs },
+  };
+  return decide({
+    api: async (url: string) => {
+      const path = url.split('?')[0];
+      if (!(path in routes) || (state.failing && path.includes(state.failing))) throw new Error('GitHub API 500');
+      return routes[path];
+    },
+    eventName: state.eventName,
+    event: state.event,
+    repo,
+    workflow: 'schema-fingerprint.yml',
+    jobs: ['verify'],
   });
-  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
-  const dir = mkdtempSync(join(tmpdir(), 'ci-reuse-'));
-  try {
-    writeFileSync(join(dir, 'event.json'), JSON.stringify(state.event));
-    writeFileSync(join(dir, 'output'), '');
-    const child = spawn(process.execPath, [join(root, 'scripts/ci-reuse-pr-result.mjs')], {
-      env: {
-        PATH: process.env.PATH,
-        NODE_ENV: 'test',
-        GITHUB_API_URL: `http://127.0.0.1:${(server.address() as AddressInfo).port}`,
-        GITHUB_REPOSITORY: repo,
-        GITHUB_EVENT_NAME: state.eventName,
-        GITHUB_EVENT_PATH: join(dir, 'event.json'),
-        GITHUB_OUTPUT: join(dir, 'output'),
-        GH_TOKEN: 'dummy',
-        REUSE_WORKFLOW: 'schema-fingerprint.yml',
-        REUSE_JOBS: 'verify',
-        REUSE_RETRY_MS: '1',
-      },
-    });
-    let log = '';
-    child.stdout.on('data', (chunk) => (log += chunk));
-    child.stderr.on('data', (chunk) => (log += chunk));
-    const code = await new Promise((resolve) => child.on('close', resolve));
-    return { code, output: readFileSync(join(dir, 'output'), 'utf8'), log };
-  } finally {
-    server.close();
-    rmSync(dir, { recursive: true, force: true });
-  }
 }
 
 describe('PR の合格を使って main の検査を省く判定', () => {
   it('同じ中身が PR で合格していれば省く（取り込みコミットと、まとめた1コミットの両方）', async () => {
     const merge = await judge(good());
-    expect(merge).toMatchObject({ code: 0, output: 'reuse=true\n' });
-    expect(merge.log).toContain('PR #7');
+    expect(merge.reuse).toBe(true);
+    expect(merge.reason).toContain('PR #7');
     const squash = good();
     squash.merged.parents = [{ sha: BEFORE }];
-    expect(await judge(squash)).toMatchObject({ code: 0, output: 'reuse=true\n' });
+    expect((await judge(squash)).reuse).toBe(true);
   });
 
   const cases: [string, (s: State) => void, string][] = [
@@ -127,9 +100,9 @@ describe('PR の合格を使って main の検査を省く判定', () => {
     ['合格の後にやり直した検査が失敗', (s) => s.runs.push({ ...s.runs[0], id: 6, run_number: 6, conclusion: 'failure' }), '合格していない'],
     ['PR で対象のジョブが省略された', (s) => (s.jobs[0].conclusion = 'skipped'), '「verify」の合格を確かめられない'],
     ['PR に対象のジョブが無い', (s) => (s.jobs = []), '「verify」の合格を確かめられない'],
-    ['コミットの API が失敗', (s) => (s.failing = `/commits/${AFTER}`), 'GitHub API 500'],
-    ['比較の API が失敗', (s) => (s.failing = '/compare/'), 'GitHub API 500'],
-    ['検査の一覧の API が失敗', (s) => (s.failing = '/actions/workflows/'), 'GitHub API 500'],
+    ['コミットの API が失敗', (s) => (s.failing = `commits/${AFTER}`), 'GitHub API 500'],
+    ['比較の API が失敗', (s) => (s.failing = 'compare/'), 'GitHub API 500'],
+    ['検査の一覧の API が失敗', (s) => (s.failing = 'actions/workflows/'), 'GitHub API 500'],
     ['ジョブの API が失敗', (s) => (s.failing = '/jobs'), 'GitHub API 500'],
     ['応答の形が違う', (s) => (s.runs = null as unknown as Json[]), '確かめられなかった'],
   ];
@@ -137,16 +110,43 @@ describe('PR の合格を使って main の検査を省く判定', () => {
     const state = good();
     breakIt(state);
     const result = await judge(state);
-    expect(result).toMatchObject({ code: 0, output: 'reuse=false\n' });
-    expect(result.log).toContain(reason);
+    expect(result.reuse).toBe(false);
+    expect(result.reason).toContain(reason);
   });
 
   it('直接の push（PR が無い）なら全部流す', async () => {
     const state = good();
     state.pulls = [];
     const result = await judge(state);
-    expect(result.output).toBe('reuse=false\n');
-    expect(result.log).toContain('直接の push');
+    expect(result.reuse).toBe(false);
+    expect(result.reason).toContain('直接の push');
+  });
+
+  it('実際に起動し、GitHub に届かないときは reuse=false を出力して正常終了する', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'ci-reuse-'));
+    try {
+      writeFileSync(join(dir, 'event.json'), JSON.stringify(good().event));
+      const child = spawnSync(process.execPath, [join(root, 'scripts/ci-reuse-pr-result.mjs')], {
+        encoding: 'utf8',
+        env: {
+          PATH: process.env.PATH,
+          NODE_ENV: 'test',
+          GITHUB_API_URL: 'http://127.0.0.1:1',
+          GITHUB_REPOSITORY: repo,
+          GITHUB_EVENT_NAME: 'push',
+          GITHUB_EVENT_PATH: join(dir, 'event.json'),
+          GITHUB_OUTPUT: join(dir, 'output'),
+          GH_TOKEN: 'dummy',
+          REUSE_WORKFLOW: 'schema-fingerprint.yml',
+          REUSE_JOBS: 'verify',
+        },
+      });
+      expect(child.status).toBe(0);
+      expect(child.stdout).toContain('全部流す：確かめられなかった');
+      expect(readFileSync(join(dir, 'output'), 'utf8')).toBe('reuse=false\n');
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 });
 

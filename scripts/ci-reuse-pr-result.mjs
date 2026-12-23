@@ -17,7 +17,7 @@ import { pathToFileURL } from 'node:url';
 const SHA = /^[0-9a-f]{40}$/;
 const run = (reason) => ({ reuse: false, reason });
 
-export async function decide({ api, eventName, event, repo, workflow, jobs, wait = async () => {} }) {
+async function check({ api, eventName, event, repo, workflow, jobs, wait = async () => {} }) {
   if (eventName !== 'push') return run('push ではない');
   if (event.ref !== 'refs/heads/main') return run('main への push ではない');
   if (!workflow || !jobs.length) return run('対象のワークフローかジョブが指定されていない');
@@ -71,7 +71,16 @@ export async function decide({ api, eventName, event, repo, workflow, jobs, wait
   return { reuse: true, reason: `PR #${pr.number}（${head.slice(0, 7)}）で同じ中身が合格済み：${latest.html_url}` };
 }
 
-export function githubApi({ repo, token, base = 'https://api.github.com' }) {
+/** 調べている途中で何が起きても、確かめられなければ省かない。 */
+export async function decide(input) {
+  try {
+    return await check(input);
+  } catch (error) {
+    return run(`確かめられなかった（${error.message}）`);
+  }
+}
+
+function githubApi({ repo, token, base = 'https://api.github.com' }) {
   return async (path) => {
     const res = await fetch(`${base}/repos/${repo}/${path}`, {
       headers: {
@@ -88,24 +97,19 @@ export function githubApi({ repo, token, base = 'https://api.github.com' }) {
 
 async function main() {
   const env = process.env;
-  let result;
-  try {
-    result = await decide({
-      api: githubApi({ repo: env.GITHUB_REPOSITORY, token: env.GH_TOKEN, base: env.GITHUB_API_URL }),
-      eventName: env.GITHUB_EVENT_NAME,
-      event: JSON.parse(readFileSync(env.GITHUB_EVENT_PATH, 'utf8')),
-      repo: env.GITHUB_REPOSITORY,
-      workflow: env.REUSE_WORKFLOW,
-      jobs: (env.REUSE_JOBS ?? '').split('\n').map((name) => name.trim()).filter(Boolean),
-      wait: () => new Promise((resolve) => setTimeout(resolve, Number(env.REUSE_RETRY_MS ?? 5_000))),
-    });
-  } catch (error) {
-    result = run(`確かめられなかった（${error.message}）`);
-  }
+  const result = await decide({
+    api: githubApi({ repo: env.GITHUB_REPOSITORY, token: env.GH_TOKEN, base: env.GITHUB_API_URL }),
+    eventName: env.GITHUB_EVENT_NAME,
+    event: JSON.parse(readFileSync(env.GITHUB_EVENT_PATH, 'utf8')),
+    repo: env.GITHUB_REPOSITORY,
+    workflow: env.REUSE_WORKFLOW,
+    jobs: (env.REUSE_JOBS ?? '').split('\n').map((name) => name.trim()).filter(Boolean),
+    wait: () => new Promise((resolve) => setTimeout(resolve, 5_000)),
+  });
   const line = `${result.reuse ? '省く' : '全部流す'}：${result.reason}`;
   console.log(line);
   if (env.GITHUB_STEP_SUMMARY) appendFileSync(env.GITHUB_STEP_SUMMARY, `${line}\n`);
   if (env.GITHUB_OUTPUT) appendFileSync(env.GITHUB_OUTPUT, `reuse=${result.reuse}\n`);
 }
 
-if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) await main();
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) main();
