@@ -106,9 +106,7 @@
     "wrangler": "4.166.0"
   },
   "overrides": {
-    "axios": "1.21.1",
-    "es-toolkit": "^1.53.1",
-    "parse5": "^8.1.1",
+    "axios": "1.20.0",
     "postcss": "$postcss",
     "qs": "^6.17.0",
     "sharp": "^0.35.5",
