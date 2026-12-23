@@ -2,8 +2,10 @@
 jest.mock('../line-support-store',()=>({lineSupportRpc:jest.fn(),supportLeaseSchema:{},supportOperationSchema:{},supportJobSchema:{}}));
 jest.mock('../line-support-draft',()=>({generateLineSupportDraft:jest.fn(),supportHistorySchema:{}}));
 jest.mock('../line-support-delivery',()=>({dispatchLineSupportDelivery:jest.fn()}));
+jest.mock('../line-support-operator-notice',()=>({deliverLineSupportOperatorNotice:jest.fn()}));
 jest.mock('../slack',()=>({postToSlack:jest.fn().mockResolvedValue({ok:true})}));
 import { postToSlack } from '../slack';
+import { deliverLineSupportOperatorNotice } from '../line-support-operator-notice';
 import { lineSupportRpc } from '../line-support-store';
 import { generateLineSupportDraft } from '../line-support-draft';
 import { dispatchLineSupportDelivery } from '../line-support-delivery';
@@ -105,4 +107,19 @@ test.each(['failed','unknown'])('operator recovery reports fallback work reopene
 test.each(['processing','done'])('operator recovery reconciles post-dispatch durable state %s',async state=>{
  rpc.mockResolvedValueOnce([{event_id:'event'}]).mockResolvedValueOnce(null).mockResolvedValueOnce({state:'done',rollout:'live',delivery_id:delivery}).mockResolvedValueOnce({state,rollout:'live',delivery_id:null});
  (dispatchLineSupportDelivery as jest.Mock).mockResolvedValueOnce('accepted');expect(await processLineSupportPending()).toEqual(state==='done'?{processed:1,failed:0}:{processed:0,failed:1});
+});
+
+test('a revoked operator keeps the draft without dispatch',async()=>{
+ rpc.mockResolvedValueOnce({...lease,mode:'human'}).mockResolvedValueOnce([]).mockResolvedValueOnce({status:'operator_unavailable'});
+ await processLineSupportEvent('event');expect(dispatchLineSupportDelivery).not.toHaveBeenCalled();
+});
+test.each([
+ ['before preparation',[{state:'done',rollout:'live',delivery_id:null,operator_notice:true}],1],
+ ['after preparation',[{state:'done',rollout:'live',delivery_id:delivery,operator_notice:false},{state:'done',rollout:'live',delivery_id:null,operator_notice:true}],1],
+ ['never',[{state:'done',rollout:'live',delivery_id:delivery,operator_notice:false},{state:'done',rollout:'live',delivery_id:null,operator_notice:false}],0],
+])('operator recovery reports an operator invalidated %s',async(_,states,calls)=>{
+ rpc.mockResolvedValueOnce([{event_id:'event'}]).mockResolvedValueOnce(null);for(const state of states)rpc.mockResolvedValueOnce(state);
+ (dispatchLineSupportDelivery as jest.Mock).mockResolvedValueOnce('not_attempted');
+ expect(await processLineSupportPending()).toEqual({processed:1,failed:0});
+ expect(deliverLineSupportOperatorNotice).toHaveBeenCalledTimes(calls);if(calls)expect(deliverLineSupportOperatorNotice).toHaveBeenCalledWith('event');
 });
