@@ -4,8 +4,9 @@
 //   1. この push は PR 1件の取り込みだけ（push 直前の main＝取り込みコミットの1つ目の親）。
 //   2. その PR は同じリポジトリの枝から main へ取り込まれ、PR の先頭が push 直前の main を含む。
 //   3. 取り込み後の tree（全ファイルの中身）が PR の先頭の tree と同じ。
-//   4. PR の先頭に対する同じワークフローの最新の実行（pull_request）が合格し、
-//      その中の指定したジョブが省略されずに合格している。
+//   4. PR の先頭に対する同じワークフローの実行（pull_request）が、その PR の枝のものだけで、
+//      すべて1回目で合格している。不合格・取り消し・やり直しが1つでもあれば省かない。
+//   5. その実行の中で、指定したジョブが省略されずに合格している。
 // pull_request の検査対象は「その時点の main と PR の先頭の合成」だが、main は巻き戻らないので、
 // 2 が成り立てばその時点の main も PR の先頭に含まれ、合成の中身は PR の先頭と同じになる。
 //
@@ -16,6 +17,12 @@ import { pathToFileURL } from 'node:url';
 
 const SHA = /^[0-9a-f]{40}$/;
 const run = (reason) => ({ reuse: false, reason });
+
+/** 一覧が全件そろっていると確かめて返す。欠け・途切れ・形の違いは例外にする（全部流す）。 */
+function complete(list, total) {
+  if (!Array.isArray(list) || !Number.isInteger(total) || list.length !== total) throw new Error('一覧が全件ではない');
+  return list;
+}
 
 async function check({ api, eventName, event, repo, workflow, jobs, wait = async () => {} }) {
   if (eventName !== 'push') return run('push ではない');
@@ -35,15 +42,16 @@ async function check({ api, eventName, event, repo, workflow, jobs, wait = async
   let pulls = [];
   for (let attempt = 0; attempt < 3; attempt += 1) {
     if (attempt) await wait();
-    pulls = (await api(`commits/${after}/pulls`)).filter(
-      (pr) => pr.merged_at && pr.merge_commit_sha === after && pr.base?.ref === 'main',
-    );
+    const listed = await api(`commits/${after}/pulls?per_page=100`);
+    if (!Array.isArray(listed) || listed.length >= 100) return run('PR の一覧を全件確かめられない');
+    pulls = listed.filter((pr) => pr.merged_at && pr.merge_commit_sha === after && pr.base?.ref === 'main');
     if (pulls.length) break;
   }
   if (pulls.length !== 1) return run('この push を生んだ PR を1件に決められない（直接の push など）');
   const [pr] = pulls;
   const head = pr.head?.sha;
-  if (pr.head?.repo?.full_name !== repo || !SHA.test(head ?? '')) return run('同じリポジトリの枝からの PR ではない');
+  const branch = pr.head?.ref;
+  if (!repo || !branch || pr.head?.repo?.full_name !== repo || !SHA.test(head ?? '')) return run('同じリポジトリの枝からの PR ではない');
 
   const headCommit = await api(`commits/${head}`);
   if (headCommit.sha !== head || headCommit.commit?.tree?.sha !== tree) {
@@ -54,21 +62,33 @@ async function check({ api, eventName, event, repo, workflow, jobs, wait = async
     return run('PR の先頭が取り込み直前の main を含んでいない');
   }
 
-  const { workflow_runs: runs } = await api(
-    `actions/workflows/${workflow}/runs?event=pull_request&head_sha=${head}&per_page=100`,
-  );
-  const latest = runs
-    .filter((r) => r.event === 'pull_request' && r.head_sha === head && r.head_repository?.full_name === repo)
-    .sort((a, b) => b.run_number - a.run_number)[0];
-  if (!latest) return run('PR の検査の記録が無い');
-  if (latest.status !== 'completed' || latest.conclusion !== 'success') return run('PR の最新の検査が合格していない');
-
-  const { jobs: ran } = await api(`actions/runs/${latest.id}/jobs?filter=latest&per_page=100`);
-  for (const name of jobs) {
-    const same = ran.filter((job) => job.name === name);
-    if (same.length !== 1 || same[0].conclusion !== 'success') return run(`PR の検査で「${name}」の合格を確かめられない`);
+  const found = await api(`actions/workflows/${workflow}/runs?event=pull_request&head_sha=${head}&per_page=100`);
+  const runs = complete(found.workflow_runs, found.total_count);
+  if (!runs.length) return run('PR の検査の記録が無い');
+  for (const r of runs) {
+    if (
+      r.event !== 'pull_request' ||
+      r.head_sha !== head ||
+      r.head_branch !== branch ||
+      r.head_repository?.full_name !== repo ||
+      r.path !== `.github/workflows/${workflow}`
+    ) {
+      return run('この PR のものと確かめられない検査がある');
+    }
+    if (r.status !== 'completed' || r.conclusion !== 'success' || r.run_attempt !== 1) {
+      return run('PR の検査に、1回目で合格していないものがある');
+    }
+    if (!Number.isInteger(r.id)) return run('PR の検査の番号を確かめられない');
+    const listed = await api(`actions/runs/${r.id}/jobs?filter=all&per_page=100`);
+    const ran = complete(listed.jobs, listed.total_count);
+    for (const name of jobs) {
+      const same = ran.filter((job) => job.name === name);
+      if (same.length !== 1 || same[0].status !== 'completed' || same[0].conclusion !== 'success' || same[0].head_sha !== head) {
+        return run(`PR の検査で「${name}」の合格を確かめられない`);
+      }
+    }
   }
-  return { reuse: true, reason: `PR #${pr.number}（${head.slice(0, 7)}）で同じ中身が合格済み：${latest.html_url}` };
+  return { reuse: true, reason: `PR #${pr.number}（${head.slice(0, 7)}）で同じ中身が合格済み：検査 ${runs.map((r) => r.id).join('・')}` };
 }
 
 /** 調べている途中で何が起きても、確かめられなければ省かない。 */

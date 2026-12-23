@@ -30,7 +30,7 @@ function good() {
         merged_at: '2026-01-01T00:00:00Z',
         merge_commit_sha: AFTER,
         base: { ref: 'main' },
-        head: { sha: HEAD, repo: { full_name: repo } },
+        head: { ref: 'feature', sha: HEAD, repo: { full_name: repo } },
       },
     ] as Json[],
     head: { sha: HEAD, commit: { tree: { sha: TREE } } } as Json,
@@ -38,16 +38,20 @@ function good() {
     runs: [
       {
         id: 5,
-        run_number: 5,
+        run_attempt: 1,
+        path: '.github/workflows/schema-fingerprint.yml',
         event: 'pull_request',
         head_sha: HEAD,
+        head_branch: 'feature',
         head_repository: { full_name: repo },
         status: 'completed',
         conclusion: 'success',
-        html_url: 'https://example.invalid/run/5',
       },
     ] as Json[],
-    jobs: [{ name: 'verify', conclusion: 'success' }] as Json[],
+    jobs: [{ name: 'verify', status: 'completed', conclusion: 'success', head_sha: HEAD }] as Json[],
+    /** 一覧の全件数と、返ってきた件数の差。 */
+    missingRuns: 0,
+    missingJobs: 0,
     failing: '' as string,
   };
 }
@@ -59,8 +63,9 @@ function judge(state: State) {
     [`commits/${AFTER}`]: state.merged,
     [`commits/${HEAD}`]: state.head,
     [`compare/${BEFORE}...${HEAD}`]: state.compare,
-    'actions/workflows/schema-fingerprint.yml/runs': { workflow_runs: state.runs },
-    'actions/runs/5/jobs': { jobs: state.jobs },
+    'actions/workflows/schema-fingerprint.yml/runs': { workflow_runs: state.runs, total_count: (state.runs?.length ?? 0) + state.missingRuns },
+    'actions/runs/5/jobs': { jobs: state.jobs, total_count: state.jobs.length + state.missingJobs },
+    'actions/runs/6/jobs': { jobs: state.jobs, total_count: state.jobs.length },
   };
   return decide({
     api: async (url: string) => {
@@ -93,11 +98,27 @@ describe('PR の合格を使って main の検査を省く判定', () => {
     ['強制 push', (s) => (s.event.forced = true), '前後のコミットを確かめられない'],
     ['main 以外への push', (s) => (s.event.ref = 'refs/heads/x'), 'main への push ではない'],
     ['PR の検査', (s) => (s.eventName = 'pull_request'), 'push ではない'],
-    ['別のリポジトリからの PR', (s) => (s.pulls[0].head = { sha: HEAD, repo: { full_name: 'other/app' } }), '同じリポジトリの枝からの PR ではない'],
+    ['別のリポジトリからの PR', (s) => (s.pulls[0].head = { ref: 'feature', sha: HEAD, repo: { full_name: 'other/app' } }), '同じリポジトリの枝からの PR ではない'],
     ['PR の検査の記録が無い', (s) => (s.runs = []), '記録が無い'],
-    ['PR の検査が失敗', (s) => (s.runs[0].conclusion = 'failure'), '合格していない'],
-    ['PR の検査が実行中', (s) => Object.assign(s.runs[0], { status: 'in_progress', conclusion: null }), '合格していない'],
-    ['合格の後にやり直した検査が失敗', (s) => s.runs.push({ ...s.runs[0], id: 6, run_number: 6, conclusion: 'failure' }), '合格していない'],
+    ['PR の検査が失敗', (s) => (s.runs[0].conclusion = 'failure'), '1回目で合格していない'],
+    ['PR の検査が実行中', (s) => Object.assign(s.runs[0], { status: 'in_progress', conclusion: null }), '1回目で合格していない'],
+    ['同じ先頭の新しい検査が失敗', (s) => s.runs.unshift({ ...s.runs[0], id: 6, conclusion: 'failure' }), '1回目で合格していない'],
+    ['同じ先頭の古い検査が失敗', (s) => s.runs.push({ ...s.runs[0], id: 6, conclusion: 'failure' }), '1回目で合格していない'],
+    ['同じ先頭の検査が取り消し', (s) => s.runs.push({ ...s.runs[0], id: 6, conclusion: 'cancelled' }), '1回目で合格していない'],
+    ['やり直して合格した', (s) => (s.runs[0].run_attempt = 2), '1回目で合格していない'],
+    ['やり直しの回数が分からない', (s) => delete s.runs[0].run_attempt, '1回目で合格していない'],
+    ['別の枝の検査', (s) => (s.runs[0].head_branch = 'other'), 'この PR のものと確かめられない'],
+    ['別のリポジトリの検査', (s) => (s.runs[0].head_repository = { full_name: 'other/app' }), 'この PR のものと確かめられない'],
+    ['別のワークフローの検査', (s) => (s.runs[0].path = '.github/workflows/ci.yml'), 'この PR のものと確かめられない'],
+    ['別の先頭の検査', (s) => (s.runs[0].head_sha = OTHER), 'この PR のものと確かめられない'],
+    ['枝の名前が両方とも欠けている', (s) => { delete (s.pulls[0].head as Json).ref; delete s.runs[0].head_branch; }, '同じリポジトリの枝からの PR ではない'],
+    ['中身の値が両方とも欠けている', (s) => { s.merged.commit = {}; s.head.commit = {}; }, '取り込み後の中身を確かめられない'],
+    ['別のコミットを取り込んだ PR だけがある', (s) => (s.pulls[0].merge_commit_sha = OTHER), 'PR を1件に決められない'],
+    ['main 以外へ取り込んだ PR', (s) => (s.pulls[0].base = { ref: 'dev' }), 'PR を1件に決められない'],
+    ['取り込まれていない PR と同じ中身の直接の push', (s) => (s.pulls[0].merged_at = null), 'PR を1件に決められない'],
+    ['PR の一覧が途切れている', (s) => (s.pulls = Array(100).fill(s.pulls[0])), 'PR の一覧を全件確かめられない'],
+    ['検査の一覧が途切れている', (s) => (s.missingRuns = 1), '一覧が全件ではない'],
+    ['ジョブの一覧が途切れている', (s) => (s.missingJobs = 1), '一覧が全件ではない'],
     ['PR で対象のジョブが省略された', (s) => (s.jobs[0].conclusion = 'skipped'), '「verify」の合格を確かめられない'],
     ['PR に対象のジョブが無い', (s) => (s.jobs = []), '「verify」の合格を確かめられない'],
     ['コミットの API が失敗', (s) => (s.failing = `commits/${AFTER}`), 'GitHub API 500'],
@@ -152,6 +173,16 @@ describe('PR の合格を使って main の検査を省く判定', () => {
 
 describe('schema-fingerprint.yml の配線', () => {
   const workflow = readFileSync(join(root, '.github/workflows/schema-fingerprint.yml'), 'utf8');
+
+  // ジョブの合格だけを見て省くので、検査の段が飛ばされたまま合格にならないことを固定する。
+  it('verify の段は、失敗したときの後始末を除いて条件つきにしない', () => {
+    const verify = workflow.slice(workflow.indexOf('\n  verify:\n'));
+    const conditions = [...verify.matchAll(/^ {6,}(?:- )?if: (.*)$/gm)].map((m) => m[1]);
+    expect(conditions).toHaveLength(3);
+    expect(new Set(conditions)).toEqual(new Set(["failure() && steps.check.outcome == 'failure'"]));
+    expect(verify).not.toMatch(/continue-on-error/);
+  });
+
 
   it('PR と main の両方で起動し、判定が true のときだけ verify を省く', () => {
     expect(workflow).toMatch(/\non:\n {2}push:\n {4}branches: \[main\]\n {2}pull_request:\n {4}branches: \[main\]\n/);
