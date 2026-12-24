@@ -33,5 +33,5 @@ export const supportDeliverySchema = z.object({
   kind:z.enum(['customer_reply','operator_draft']),reply_token:z.string().max(2048).nullable(),reply_expires_at:z.string().nullable(),
 }).nullable();
 export const supportDeliveryContextSchema=z.object({kind:z.enum(['customer_reply','operator_draft']),question:z.string().max(5000).nullable(),message_type:z.string(),mode:z.enum(['automatic','human','closed'])}).nullable();
-/** operator_notice：担当者が無効で送れなかった知らせが未送信か（この列を返さない旧版の DB では false） */
+/** operator_notice：本人LINEへ届いていない相談の運営への知らせが未送信か（この列を返さない旧版の DB では false） */
 export const supportJobSchema=z.object({state:z.enum(['pending','processing','done','superseded']),rollout:z.enum(['off','observe','live']),delivery_id:z.uuid().nullable(),operator_notice:z.boolean().default(false)}).nullable();

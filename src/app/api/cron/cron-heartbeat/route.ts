@@ -18,6 +18,7 @@ import { summarizeDependencyError } from '@/lib/err';
 import { createServiceRoleClient } from '@/lib/supabase-server';
 import { isInquiryBacklogReportTime, reportInquiryBacklog, claimInquiryBacklogReport } from '@/lib/inquiry-backlog';
 import { deliverOperatorNotices, enqueueOperatorReports, isOperatorMorningReportDue, type DeliveryResult, type ReportKind, type ReportResult } from '@/lib/operator-notice-outbox';
+import { enqueueStalledLineSupportNotices } from '@/lib/line-support-operator-notice';
 import type { SupabaseClient } from '@supabase/supabase-js';
 import { DeadlineExceeded, withDeadline } from '@/lib/deadline';
 
@@ -77,6 +78,11 @@ export async function GET(request: Request) {
     // 死活判定・対応漏れの確認・3種類の積み込みは互いに独立なので同時に走らせる
     // （順に待つと遅い段が後ろの段の時間を食い、朝の報告が積めなくなる・ON-28）
     const reportsP = enqueue('submitted');
+    // 途中で止まっているLINE相談（送信枠切れ・受信処理の中断など）も毎回積む
+    const lineSupportP = enqueueStalledLineSupportNotices(operatorDb, startedAt, stepMs()).catch((e: unknown): 'failed' => {
+      console.error('[cron-heartbeat] stalled line support check failed', { errorMessage: summarizeDependencyError(e) });
+      return 'failed';
+    });
     type Backlog = { unreplied: number; repliedOpen: number } | 'failed' | 'skipped' | 'already';
     const inquiryP: Promise<Backlog> = isInquiryBacklogReportTime(startedAt)
       ? (async () => {
@@ -128,7 +134,7 @@ export async function GET(request: Request) {
     // 死活判定とは独立した確認なので、失敗しても死活判定の結果は捨てず、run を error にして黙らない。
     // 同じ日に 2 回目が動いても通知は 1 回だけ（'already'）。
     const inquiryBacklog = await inquiryP;
-    const [reports, listingReports, moderationReports] = await Promise.all([reportsP, listingP, moderationP]);
+    const [reports, listingReports, moderationReports, lineSupportStalled] = await Promise.all([reportsP, listingP, moderationP, lineSupportP]);
     let delivery: DeliveryResult | 'failed' = 'failed';
     // 積めなかった種類があっても、既に積まれている送信待ちは送る
     try {
@@ -137,7 +143,7 @@ export async function GET(request: Request) {
       console.error('[cron-heartbeat] operator notice delivery failed', { errorMessage: summarizeDependencyError(e) });
     }
     const reportFailed = reports === 'failed' || listingReports === 'failed' || moderationReports === 'failed';
-    const operatorFailed = reportFailed || delivery === 'failed' || delivery.failed > 0 || delivery.deferred === true;
+    const operatorFailed = reportFailed || lineSupportStalled === 'failed' || delivery === 'failed' || delivery.failed > 0 || delivery.deferred === true;
     const failed = queryErrors.length > 0 || inquiryBacklog === 'failed' || operatorFailed;
 
     await record(failed ? 'error' : 'success', {
@@ -145,8 +151,9 @@ export async function GET(request: Request) {
       ...(queryErrors.length > 0 ? { error_msg: 'cron 実行履歴を取得できず死活を判定できませんでした' }
         : inquiryBacklog === 'failed' ? { error_msg: '運営宛お問い合わせの対応漏れを確認できませんでした' }
         : reportFailed ? { error_msg: '運営に知らせる出来事（書類の提出・確認待ち・審査待ち）を確認できませんでした' }
+        : lineSupportStalled === 'failed' ? { error_msg: '途中で止まっているLINE相談を確認できませんでした' }
         : operatorFailed ? { error_msg: '運営への通知を送れませんでした（送信待ちに残っています）' } : {}),
-      meta: { stale: stale.map((s) => s.name), missing: missing.map((s) => s.name), queryErrors, inquiryBacklog, operatorReports: reports, operatorListingReports: listingReports, operatorModerationReports: moderationReports, operatorNotices: delivery },
+      meta: { stale: stale.map((s) => s.name), missing: missing.map((s) => s.name), queryErrors, inquiryBacklog, operatorReports: reports, operatorListingReports: listingReports, operatorModerationReports: moderationReports, lineSupportStalled, operatorNotices: delivery },
     });
     return NextResponse.json({ stale: stale.map((s) => s.name), missing: missing.map((s) => s.name), queryErrors }, { status: queryErrors.length > 0 ? 503 : 200 });
   } catch (e) {

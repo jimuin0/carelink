@@ -107,7 +107,7 @@ DO $$ DECLARE
  lease uuid:='cae20000-0000-4000-8000-000000000009';
  facts text:=repeat('a',64); r jsonb; c uuid; d uuid; n integer; v integer; notice public.operator_notices;
  BEGIN
- PERFORM pg_temp.assert_support(NOT EXISTS(SELECT 1 FROM public.operator_notices WHERE key LIKE 'line-support-operator%'),'observe mode, valid operator and customer replies never raise an operator notice');
+ PERFORM pg_temp.assert_support((SELECT array_agg(key) FROM public.operator_notices WHERE key LIKE 'line-support-operator%')=ARRAY['line-support-operator:support-fixture-e3'],'observe mode and customer replies raise nothing; only the uncertain operator push does');
  PERFORM pg_temp.assert_support(NOT has_function_privilege('service_role','public.enqueue_line_support_operator_notice(text,uuid,boolean)','EXECUTE')
   AND NOT has_function_privilege('authenticated','public.enqueue_line_support_operator_notice(text,uuid,boolean)','EXECUTE')
   AND NOT has_function_privilege('anon','public.enqueue_line_support_operator_notice(text,uuid,boolean)','EXECUTE')
@@ -205,7 +205,75 @@ DO $$ DECLARE
  PERFORM pg_temp.assert_support(v=1,'notice is deliverable through the existing outbox');
  UPDATE public.operator_notices SET slack_sent_at=now() WHERE key='line-support-operator:support-operator-none';
  PERFORM pg_temp.assert_support((public.line_support_job_status('support-operator-none')->>'operator_notice')='false','a delivered notice is not requested again');
- SELECT count(*) INTO n FROM public.operator_notices WHERE key LIKE 'line-support-operator:%';
+ SELECT count(*) INTO n FROM public.operator_notices WHERE key LIKE 'line-support-operator:support-operator-%';
  PERFORM pg_temp.assert_support(n=3,'exactly one notice per affected event');
+ END $$;
+-- 担当者が有効でも届かない経路：送信の失敗・結果不明・ブロック中・途中で止まった相談・返信案の作成失敗。
+DO $$ DECLARE
+ actor uuid:='cae10000-0000-4000-8000-000000000001'; recipient text:='U'||repeat('9',31)||'0';
+ lease uuid:='cae20000-0000-4000-8000-000000000031'; facts text:=repeat('a',64);
+ k text; d uuid; n integer; r jsonb; notice public.operator_notices; i integer:=0; later timestamptz:=now()+interval '11 minutes';
+ BEGIN
+ PERFORM pg_temp.assert_support(NOT has_function_privilege('service_role','public.enqueue_line_support_delivery_notice(text,uuid,text,timestamptz)','EXECUTE')
+  AND NOT has_function_privilege('anon','public.enqueue_stalled_line_support_notices(timestamptz)','EXECUTE')
+  AND NOT has_function_privilege('authenticated','public.enqueue_stalled_line_support_notices(timestamptz)','EXECUTE')
+  AND has_function_privilege('service_role','public.enqueue_stalled_line_support_notices(timestamptz)','EXECUTE'),'stalled check is server only');
+ DELETE FROM public.operator_notices;
+ UPDATE public.line_support_deliveries SET state='superseded' WHERE state IN ('pending','sending');
+ UPDATE public.line_support_events SET state='done' WHERE state IN ('pending','processing');
+ UPDATE public.profiles SET is_platform_admin=true WHERE id=actor;
+ UPDATE public.line_support_settings SET rollout='live',operator_id=actor,recipient_id=recipient,recipient_verified=true WHERE singleton;
+ PERFORM pg_temp.assert_support(public.enqueue_stalled_line_support_notices(later)=0,'nothing stalled means no notice');
+
+ FOREACH k IN ARRAY ARRAY['accepted','failed','unknown','blocked','waiting','sending','stale','pending','reply'] LOOP
+  i:=i+1; d:=('cae30000-0000-4000-8000-0000000001'||lpad(i::text,2,'0'))::uuid;
+  IF k='blocked' THEN PERFORM public.accept_line_support_event('support-gap-op-block',recipient,'unfollow',NULL,'[unfollow]','2030-01-03T10:00:00Z',true); END IF;
+  PERFORM public.accept_line_support_event('support-gap-'||k,'U'||repeat('0',30)||lpad(i::text,2,'0'),'text','gap-'||k,'秘密の相談','2030-01-03T10:00:00Z',k<>'reply','{}',CASE WHEN k='reply' THEN 'gap-token' END);
+  CONTINUE WHEN k='pending';
+  PERFORM public.claim_line_support_event('support-gap-'||k,lease);
+  PERFORM public.prepare_line_support_delivery('support-gap-'||k,lease,d,gen_random_uuid(),CASE WHEN k='reply' THEN 'customer_reply' ELSE 'operator_draft' END,facts,'通知','synthetic-model',CASE WHEN k<>'reply' THEN '文案' END);
+  CONTINUE WHEN k='waiting';
+  PERFORM pg_temp.assert_support(public.claim_line_support_delivery(d,facts,CASE WHEN k='reply' THEN '通知' END) IS NOT NULL,k||' is attempted once');
+  CONTINUE WHEN k IN ('sending','reply');
+  IF k='stale' THEN PERFORM public.accept_line_support_event('support-gap-stale-2','U'||repeat('0',30)||lpad(i::text,2,'0'),'text','gap-stale-2','追記','2030-01-03T10:01:00Z',true);
+   UPDATE public.line_support_events SET state='done' WHERE event_id='support-gap-stale-2'; END IF;
+  PERFORM pg_temp.assert_support(public.finish_line_support_delivery(d,CASE WHEN k='blocked' THEN 'accepted' WHEN k='stale' THEN 'failed' ELSE k END,NULL),k||' outcome recorded');
+  PERFORM pg_temp.assert_support(NOT public.finish_line_support_delivery(d,'failed',NULL),k||' outcome cannot be replaced');
+  IF k='blocked' THEN PERFORM public.accept_line_support_event('support-gap-op-follow',recipient,'follow',NULL,'[follow]','2030-01-03T10:02:00Z',true); END IF;
+ END LOOP;
+ PERFORM pg_temp.assert_support((SELECT array_agg(key ORDER BY key) FROM public.operator_notices)
+  =ARRAY['line-support-operator:support-gap-blocked','line-support-operator:support-gap-failed','line-support-operator:support-gap-unknown'],'only undelivered current drafts are reported at once');
+ PERFORM pg_temp.assert_support((SELECT payload->'lines'->0->>'value' FROM public.operator_notices WHERE key LIKE '%gap-blocked')='担当者が公式LINEをブロックしています','a block is reported even though LINE accepted the message');
+ PERFORM pg_temp.assert_support((public.line_support_job_status('support-gap-failed')->>'operator_notice')='true' AND (public.line_support_job_status('support-gap-accepted')->>'operator_notice')='false','worker sends only the reported case');
+
+ PERFORM pg_temp.assert_support(public.enqueue_stalled_line_support_notices(now()+interval '9 minutes')=0,'work in progress is not reported');
+ UPDATE public.line_support_settings SET rollout='observe' WHERE singleton;
+ PERFORM pg_temp.assert_support(public.enqueue_stalled_line_support_notices(later)=0,'observation mode reports nothing');
+ UPDATE public.line_support_settings SET rollout='live' WHERE singleton;
+ PERFORM pg_temp.assert_support(public.enqueue_stalled_line_support_notices(now()+interval '8 days')=0,'old cases are not reported late');
+ UPDATE public.line_support_conversations SET mode='closed' WHERE id=(SELECT conversation_id FROM public.line_support_events WHERE event_id='support-gap-pending');
+ PERFORM pg_temp.assert_support(public.enqueue_stalled_line_support_notices(later)=3,'waiting, sending and reply are reported, closed is not');
+ UPDATE public.line_support_conversations SET mode='human' WHERE id=(SELECT conversation_id FROM public.line_support_events WHERE event_id='support-gap-pending');
+ PERFORM pg_temp.assert_support(public.enqueue_stalled_line_support_notices(later)=1,'an unprocessed case is reported');
+ PERFORM pg_temp.assert_support(public.enqueue_stalled_line_support_notices(later)=0,'each case is reported once');
+ SELECT count(*) INTO n FROM public.operator_notices WHERE key IN ('line-support-operator:support-gap-waiting','line-support-operator:support-gap-sending','line-support-operator:support-gap-reply','line-support-operator:support-gap-pending');
+ PERFORM pg_temp.assert_support(n=4 AND (SELECT payload->>'title' FROM public.operator_notices WHERE key LIKE '%gap-waiting')='LINE相談の返信案を担当者のLINEへ送れずに止まっています'
+  AND (SELECT payload->>'title' FROM public.operator_notices WHERE key LIKE '%gap-reply')='LINE相談の処理が途中で止まっています','each reason has its own explanation');
+ PERFORM pg_temp.assert_support((SELECT state='pending' FROM public.line_support_deliveries WHERE id='cae30000-0000-4000-8000-000000000105')
+  AND public.claim_line_support_delivery('cae30000-0000-4000-8000-000000000105',facts) IS NOT NULL,'a waiting draft can still be sent once when the quota returns');
+
+ -- 返信案を作れなかったとき：同じトランザクションで記録し、その場で送る5分間は死活監視に渡さない。
+ PERFORM public.accept_line_support_event('support-gap-fallback','U'||repeat('0',30)||'20','text','gap-fallback','秘密の相談','2030-01-03T10:00:00Z',true);
+ PERFORM public.claim_line_support_event('support-gap-fallback',lease);
+ r:=public.complete_line_support_without_delivery('support-gap-fallback',lease,'cae30000-0000-4000-8000-000000000120',facts,'固定文','fallback-notice-v1');
+ PERFORM pg_temp.assert_support(r->>'status'='completed' AND public.complete_line_support_without_delivery('support-gap-fallback',lease,gen_random_uuid(),facts,'固定文','fallback-notice-v1')->>'status'='stale','fallback completes once');
+ SELECT count(*) INTO n FROM public.claim_operator_notices(now(),10,ARRAY['line-support-operator:support-gap-fallback']);
+ PERFORM pg_temp.assert_support(n=0,'the scheduled run does not race the immediate post');
+ UPDATE public.operator_notices SET claimed_at=NULL WHERE key='line-support-operator:support-gap-fallback' AND sent_at IS NULL;
+ SELECT count(*) INTO n FROM public.claim_operator_notices(now(),10,ARRAY['line-support-operator:support-gap-fallback']);
+ PERFORM pg_temp.assert_support(n=1,'a failed post is released to the outbox');
+ SELECT count(*) INTO n FROM public.claim_operator_notices(now()+interval '6 minutes',10,ARRAY['line-support-operator:support-gap-fallback']);
+ PERFORM pg_temp.assert_support(n=1,'an interrupted post is retried after the mark expires');
+ PERFORM pg_temp.assert_support(NOT EXISTS(SELECT 1 FROM public.operator_notices o WHERE o.payload::text ~ '秘密|文案|固定文|gap-token|U[0-9a-f]{32}'),'notices carry no private text');
  END $$;
 ROLLBACK;

@@ -1,6 +1,6 @@
 import { z } from 'zod';
 export const supportConversationSchema = z.object({ id:z.uuid(),mode:z.enum(['automatic','human','closed']),revision:z.number().int().nonnegative(),blocked:z.boolean(),updated_at:z.string(),
-  /** 最新の相談を、担当者が無効だったため本人LINEへ送れなかった */
+  /** 最新の相談が本人LINEへ届いていない（又はその可能性がある）ため、運営へ別に知らせた */
   operator_notice:z.boolean().optional() });
 export const supportStoredListSchema = z.object({
   settings:z.object({rollout:z.enum(['off','observe','live']),recipient_verified:z.boolean(),recipient_version:z.number().int(),pair_pending:z.boolean(),

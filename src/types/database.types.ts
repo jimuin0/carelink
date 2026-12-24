@@ -8110,6 +8110,7 @@ export type Database = {
         Args: { p_keys?: string[]; p_limit: number; p_now: string }
         Returns: { email_sent: boolean; email_until: string | null; key: string; payload: Json; slack_sent: boolean }[]
       }
+      enqueue_stalled_line_support_notices: { Args: { p_now: string }; Returns: number }
       enqueue_operator_reports: {
         Args: { p_kind: string; p_now: string }
         Returns: Json

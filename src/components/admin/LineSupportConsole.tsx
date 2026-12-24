@@ -107,14 +107,14 @@ export default function LineSupportConsole({initialConversationId}:{initialConve
         <ul className="space-y-2">{list?.conversations.map(item=><li key={item.id}><button type="button" disabled={busy} className="w-full rounded border p-3 text-left" onClick={()=>{setSelection(item.id);setDetail(null);void load(item.id);}}>
           <span className="font-medium">相談 {item.id.slice(0,8)}</span> · {modeLabels[item.mode]} · {new Date(item.updated_at).toLocaleString('ja-JP',{timeZone:'Asia/Tokyo'})}
           {item.blocked&&<span> · LINEブロック済み</span>}
-          {item.operator_notice&&<span className="font-bold"> · 担当者へ未通知</span>}
+          {item.operator_notice&&<span className="font-bold"> · 本人LINEへの通知を要確認</span>}
         </button></li>)}</ul>
       </section>
       <section aria-labelledby="line-detail-heading"><h2 id="line-detail-heading" className="mb-3 text-lg font-bold">相談内容と返信案</h2>
         {detail?<div className="space-y-4">
           <p>{modeLabels[detail.conversation.mode]} · 更新番号 {detail.conversation.revision}</p>
           <div className="flex flex-wrap gap-2">{(['human','closed','automatic'] as const).map(mode=><button key={mode} type="button" className="btn-secondary" disabled={disabled} onClick={()=>void command({action:'mode',conversationId:detail.conversation.id,revision:detail.conversation.revision,mode})}>{mode==='human'?'手動対応にする':mode==='closed'?'対応済みにする':'自動案内へ戻す'}</button>)}</div>
-          <ol className="space-y-3">{detail.events.map(event=><li className="rounded border p-3" key={event.event_id}><p className="text-sm">{event.message_type} · {new Date(event.occurred_at).toLocaleString('ja-JP',{timeZone:'Asia/Tokyo'})}</p><p className="whitespace-pre-wrap">{event.body}</p>{event.operator_notice&&<p className="text-sm font-bold">担当者が無効だったため、本人LINEへは通知していません。返信案は下に保存しています。</p>}</li>)}</ol>
+          <ol className="space-y-3">{detail.events.map(event=><li className="rounded border p-3" key={event.event_id}><p className="text-sm">{event.message_type} · {new Date(event.occurred_at).toLocaleString('ja-JP',{timeZone:'Asia/Tokyo'})}</p><p className="whitespace-pre-wrap">{event.body}</p>{event.operator_notice&&<p className="text-sm font-bold">本人LINEへ届いていない可能性があるため、運営のSlackとメールへ知らせる対象にしました。下の返信案と公式LINEの履歴を確認してください。</p>}</li>)}</ol>
           {detail.drafts.map(draft=><article className="rounded border p-3" key={draft.id}><h3 className="font-bold">返信案（手動送信用）{draft.conversation_revision!==detail.conversation.revision?' · 古い案です':''}{draft.knowledge_revision!==detail.currentKnowledgeRevision?' · 公開情報の更新前の案です':''}</h3><p className="whitespace-pre-wrap">{draft.body}</p></article>)}
           {detail.deliveries.map(item=><article key={item.id}><p>{item.kind==='operator_draft'?'本人LINEへの通知':'お客様への自動案内'}：{stateLabels[item.state]||'状況を確認してください'}</p>{item.preview&&<p className="whitespace-pre-wrap rounded border p-3">{item.preview}</p>}</article>)}
         </div>:<p>相談を選ぶと内容を確認できます。</p>}
