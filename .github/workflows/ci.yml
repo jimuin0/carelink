@@ -11,8 +11,43 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  # 同じ中身への全部の検査を1回にする。PR で合格した中身と取り込み後の中身（tree）が
+  # 同じと確かめられた push だけ、Lint・Unit・E2E を省く。判定の条件は scripts/ci-reuse-pr-result.mjs。
+  # 中身が違う・直接の push・確かめられない・この job の失敗では、従来どおり全部流す。
+  # Security Audit（秘密情報の検査と、日によって結果が変わる npm audit）と
+  # Contract Tests（外部の環境も読む）は、中身が同じでも毎回流す。
+  reuse:
+    name: Reuse the PR result
+    if: github.event_name == 'push'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    # 判定できないこと自体は不合格ではない。全部流して、合否は各検査で決める。
+    continue-on-error: true
+    permissions:
+      contents: read
+      actions: read
+      pull-requests: read
+    outputs:
+      reuse: ${{ steps.decide.outputs.reuse }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - id: decide
+        run: node scripts/ci-reuse-pr-result.mjs
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REUSE_WORKFLOW: ci.yml
+          REUSE_JOBS: |
+            Lint & Type Check
+            Unit Tests + Coverage
+            E2E Tests (Playwright)
+
   lint-typecheck:
     name: Lint & Type Check
+    needs: [reuse]
+    if: ${{ !cancelled() && needs.reuse.outputs.reuse != 'true' }}
     runs-on: ubuntu-latest
     # 🔴 上限を明示する。GitHub の既定は 6 時間で、外部ダウンロードが停滞すると
     #   1 件のジョブがランナーを 6 時間占有する（2026年8月19日に E2E の
@@ -54,6 +89,8 @@ jobs:
 
   unit-test:
     name: Unit Tests + Coverage
+    needs: [reuse]
+    if: ${{ !cancelled() && needs.reuse.outputs.reuse != 'true' }}
     runs-on: ubuntu-latest
     # 🔴 上限を明示する。GitHub の既定は 6 時間で、外部ダウンロードが停滞すると
     #   1 件のジョブがランナーを 6 時間占有する（2026年8月19日に E2E の
@@ -123,9 +160,10 @@ jobs:
     # independent fresh-apply/Storage gate from producing its evidence. In
     # particular, a new migration awaiting production introspection may fail
     # the committed-type gate; local artifacts are not production evidence.
-    needs: [lint-typecheck]
+    needs: [reuse, lint-typecheck]
+    if: ${{ !cancelled() && needs.lint-typecheck.result == 'success' && needs.reuse.outputs.reuse != 'true' }}
     # PR でも e2e を必須化する（push-main 限定だと e2e 退行のまま PR マージ可能になる盲点）。
-    # workflow は push-main と PR-to-main でのみ起動するため、if を外せば両方で走る。
+    # workflow は push-main と PR-to-main でのみ起動し、main では PR で同じ中身が合格済みのときだけ省く。
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -351,7 +389,8 @@ jobs:
     #   上限があれば早く赤くなり、再実行が数分で済む。
     timeout-minutes: 30
     needs: [unit-test]
-    if: github.event_name == 'pull_request'
+    # PR では reuse が飛ばされ、その先の job も既定の条件では飛ばされるため、unit-test の合格を直接見る。
+    if: ${{ !cancelled() && github.event_name == 'pull_request' && needs.unit-test.result == 'success' }}
     # PR へのカバレッジコメント投稿には issues/pull_requests への write が必須。
     # 未指定だと GITHUB_TOKEN は read-only で 403 "Resource not accessible by integration"。
     # job-level permissions は未指定スコープを none にするため checkout 用の contents:read も明示。

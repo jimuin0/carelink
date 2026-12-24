@@ -93,11 +93,14 @@ function e2eInvocations(workflow: string): string[] {
   // must be a non-comment line ending in exactly ` \\` (nothing after the backslash), so a
   // commented or broken continuation, an echo, or a disabled `docker run` cannot pass.
   // Neither the E2E job, the Supabase start step it depends on, nor the E2E step itself may
-  // be conditional: an `if:` on any of them could skip the E2E run.
+  // be conditional: an `if:` on any of them could skip the E2E run. The one exception is the
+  // pinned job condition below: it skips E2E on main only when the same tree already passed on
+  // the pull request (scripts/ci-reuse-pr-result.mjs). It must match exactly.
   const jobStart = workflow.indexOf('\n  e2e-test:\n');
   const jobEnd = workflow.indexOf('\n  security-scan:', jobStart + 1);
   if (jobStart < 0 || jobEnd < 0) return [];
-  if (/^ {4}if:/m.test(workflow.slice(jobStart, jobEnd))) return [];
+  const jobGates = workflow.slice(jobStart, jobEnd).split('\n').filter(line => /^ {4}(if|needs):/.test(line));
+  if (jobGates.length !== E2E_JOB_GATES.length || jobGates.some((line, i) => line !== E2E_JOB_GATES[i])) return [];
   const supabaseStep = workflow.indexOf('- name: Start Supabase (fresh-apply gate)');
   const supabaseEnd = workflow.indexOf('\n      - name:', supabaseStep + 1);
   if (supabaseStep < 0 || /^ {8}if:/m.test(workflow.slice(supabaseStep, supabaseEnd))) return [];
@@ -118,6 +121,11 @@ function e2eInvocations(workflow: string): string[] {
   if (startAt < 0 || E2E_DOCKER_RUN.some((line, i) => raw[startAt + i] !== line)) return [];
   return [commands[commands.length - 1]];
 }
+
+const E2E_JOB_GATES = [
+  '    needs: [reuse, lint-typecheck]',
+  "    if: ${{ !cancelled() && needs.lint-typecheck.result == 'success' && needs.reuse.outputs.reuse != 'true' }}",
+];
 
 const E2E_DOCKER_RUN = [
   '          node scripts/ci-isolation.mjs run --rm --network none --ipc private --shm-size=1g \\',
@@ -148,6 +156,9 @@ test('E2E invocation guard rejects commented, broken, echoed or disabled contain
     ['            -e HOME=/tmp \\', '            -e HOME=/tmp # runner home \\'],
     ['      - name: Production Build and HTTPS E2E Tests\n', '      - name: Production Build and HTTPS E2E Tests\n        if: ${{ false }}\n'],
     ['  e2e-test:\n', '  e2e-test:\n    if: ${{ false }}\n'],
+    ["needs.lint-typecheck.result == 'success' && needs.reuse.outputs.reuse != 'true'", "needs.lint-typecheck.result == 'success' && needs.reuse.outputs.reuse == 'true'"],
+    ["needs.lint-typecheck.result == 'success' && needs.reuse.outputs.reuse != 'true'", "needs.lint-typecheck.result == 'success' && needs.reuse.outputs.reuse != 'true' && github.event_name == 'push'"],
+    ['    needs: [reuse, lint-typecheck]\n', '    needs: [lint-typecheck]\n'],
     ['          node scripts/ci-isolation.mjs run --rm', '          exit 0\n          node scripts/ci-isolation.mjs run --rm'],
     ['          node scripts/ci-isolation.mjs run --rm --network none', '          node scripts/ci-isolation.mjs run --rm --detach --network none'],
     ['            -e HOME=/tmp \\', '            # Home directory for the runner user\n            -e HOME=/tmp \\'],
