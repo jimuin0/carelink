@@ -1,5 +1,5 @@
 // Hosted Linux CI only. Playwright receives two local endpoints, never a Docker handle.
-import { execFileSync, spawn } from 'node:child_process';
+import { execFile, execFileSync, spawn } from 'node:child_process';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { createServer, connect } from 'node:net';
 import { createServer as http } from 'node:http';
@@ -37,6 +37,34 @@ export function launchAllowed(args, env, platform) {
     args.slice(at+1).join(' ') === 'node scripts/run-ci-e2e.mjs';
 }
 
+// 片側が先に閉じても、相手へ渡す途中のデータを捨てない。異常終了のときだけ両方を切る。
+function relay(client, upstream) {
+  const abort = () => { client.destroy(); upstream.destroy(); };
+  client.on('error', abort);
+  upstream.on('error', abort);
+  client.on('close', () => upstream.destroy());
+  upstream.on('close', failed => { if (failed) client.destroy(); else { client.end(); client.resume(); } });
+  client.pipe(upstream).pipe(client);
+}
+
+export function relayServer(port, seen = () => {}) {
+  return createServer({ allowHalfOpen: true }, client => {
+    const upstream = connect({ port, host: '127.0.0.1', allowHalfOpen: true });
+    seen(client, upstream);
+    relay(client, upstream);
+  });
+}
+
+// 同じプロセスが API の中継もするので、SQL の実行中も中継を止めない（同期実行にしない）。
+export function runSql(file, args, input, env) {
+  return new Promise((resolve, reject) => {
+    const child = execFile(file, args, { env, encoding: 'buffer', timeout: 25000, maxBuffer: 4194304 },
+      (error, stdout) => error ? reject(Error('Fixture failed')) : resolve(stdout));
+    child.stdin.on('error', () => {});
+    child.stdin.end(input);
+  });
+}
+
 async function main() {
   const args = process.argv.slice(2);
   if (!launchAllowed(args, process.env, process.platform)) throw Error('CI only');
@@ -48,12 +76,7 @@ async function main() {
   const ports = local('port',kong,'8000/tcp').split('\n');
   if (!ports.some(p => /^(127\.0\.0\.1|0\.0\.0\.0):54321$/.test(p))) throw Error('Local API unavailable');
   const dir = mkdtempSync('/tmp/carelink-ci-');
-  const api = createServer(client => {
-    const upstream = connect(54321,'127.0.0.1');
-    const close = () => { client.destroy(); upstream.destroy(); };
-    for (const s of [client,upstream]) { s.on('error',close); s.on('close',close); }
-    client.pipe(upstream).pipe(client);
-  });
+  const api = relayServer(54321);
   const sql = http(async (req,res) => {
     try {
       if (req.method !== 'POST' || req.url !== '/fixture') throw Error();
@@ -65,9 +88,7 @@ async function main() {
         chunks.push(chunk);
       }
       const input = fixtureInput(Buffer.concat(chunks));
-      const output = execFileSync('/usr/bin/docker',['exec','-i',db,'psql','-X','-qAt','-v','ON_ERROR_STOP=1','-U','postgres','-d','postgres'],{
-        env,input,stdio:['pipe','pipe','pipe'],timeout:25000,maxBuffer:4194304
-      });
+      const output = await runSql('/usr/bin/docker', ['exec','-i',db,'psql','-X','-qAt','-v','ON_ERROR_STOP=1','-U','postgres','-d','postgres'], input, env);
       res.end(output);
     } catch { res.writeHead(400).end(); }
   });
