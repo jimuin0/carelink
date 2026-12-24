@@ -304,6 +304,24 @@ describe('refreshThreadsToken reason does not carry provider/DB/exception text',
     const result = await refreshThreadsToken();
     expect(result.reason).toBe('refresh failed: HTTP 400');
   });
+  test.each([
+    ['code and subcode', '{"error":{"message":"SECRET","code":190,"error_subcode":460}}', ' code=190 subcode=460'],
+    ['code only', '{"error":{"message":"SECRET","code":10}}', ' code=10'],
+    ['subcode only', '{"error":{"error_subcode":463}}', ' subcode=463'],
+    ['string codes', '{"error":{"code":"SECRET","error_subcode":"SECRET"}}', ''],
+    ['non-integer and negative codes', '{"error":{"code":1.5,"error_subcode":-1}}', ''],
+    ['oversized code', '{"error":{"code":123456789012}}', ''],
+    ['null error', '{"error":null}', ''],
+    ['null body', 'null', ''],
+    ['non-JSON body', '<html>SECRET</html>', ''],
+  ])('HTTP failure adds only numeric provider codes: %s', async (_name, body, suffix) => {
+    global.fetch = jest.fn().mockResolvedValue({ ok: false, status: 400, text: async () => body } as unknown as Response);
+    expect((await refreshThreadsToken()).reason).toBe(`refresh failed: HTTP 400${suffix}`);
+  });
+  test('unreadable error body keeps only the status', async () => {
+    global.fetch = jest.fn().mockResolvedValue({ ok: false, status: 400, text: async () => { throw new Error('SECRET'); } } as unknown as Response);
+    expect((await refreshThreadsToken()).reason).toBe('refresh failed: HTTP 400');
+  });
   test('DB failure keeps only a safe code', async () => {
     updateResult = { error: { code: '08006', message: 'PRIVATE_DB_DETAIL' } };
     mockFetchSequence([jsonResponse(true, 200, { access_token: 'new-token', expires_in: 5184000 })]);

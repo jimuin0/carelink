@@ -196,6 +196,24 @@ export async function readThreadsContainerStatus(creationId: string): Promise<st
 }
 
 /**
+ * Threads のエラー応答から数値のコードだけを取り出す（例: ` code=190 subcode=460`）。
+ * 失敗の原因（トークン無効・権限不足など）を後から切り分けるため。
+ * message 等の文字列はトークンやアカウント情報を含み得るので読み捨て、
+ * 数値以外・読み取り失敗は空文字にする。
+ */
+async function readProviderErrorCodes(res: Response): Promise<string> {
+  try {
+    const body = JSON.parse(await res.text()) as { error?: { code?: unknown; error_subcode?: unknown } | null } | null;
+    const isCode = (v: unknown): v is number => typeof v === 'number' && Number.isInteger(v) && v >= 0 && v < 1e8;
+    const code = body?.error?.code;
+    const subcode = body?.error?.error_subcode;
+    return `${isCode(code) ? ` code=${code}` : ''}${isCode(subcode) ? ` subcode=${subcode}` : ''}`;
+  } catch {
+    return '';
+  }
+}
+
+/**
  * DB(threads_credentials) のトークンを更新する。cron が呼ぶ。
  *
  * Threads の長期トークンは 24時間以上経過かつ未失効のときだけ更新でき、
@@ -233,7 +251,7 @@ export async function refreshThreadsToken(): Promise<{
     // reason は Slack 警報と cron_logs に載るので、上流の応答本文・例外文字列は入れない
     // （トークンやアカウント情報が含まれ得る・中 A48）。HTTP ステータス・コード・例外の種類だけを残す。
     if (!res.ok) {
-      return { ok: false, reason: `refresh failed: HTTP ${res.status}` };
+      return { ok: false, reason: `refresh failed: HTTP ${res.status}${await readProviderErrorCodes(res)}` };
     }
 
     const json = (await res.json()) as { access_token?: string; expires_in?: number };
