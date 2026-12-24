@@ -11,7 +11,7 @@ export function lineSupportReadiness(): z.infer<typeof supportReadinessSchema> {
     line: present(process.env.LINE_CHANNEL_ACCESS_TOKEN_CARELINK)
       && present(process.env.LINE_CHANNEL_SECRET_CARELINK)
       && /^U[0-9a-f]{32}$/.test(process.env.LINE_SUPPORT_DESTINATION ?? ''),
-    // The model needs no setting: the newest released Opus is chosen unless one is pinned.
+    // The model needs no setting: the newest released Sonnet is chosen unless one is pinned.
     drafts: present(process.env.CLAUDE_API_KEY || process.env.ANTHROPIC_API_KEY),
     quota: chatDailyLimit(process.env.AI_CHAT_DAILY_REQUEST_LIMIT) !== null,
     processing: present(process.env.CRON_SECRET) && isLineSupportQueueConfigured(),

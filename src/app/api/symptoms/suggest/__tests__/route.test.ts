@@ -170,9 +170,9 @@ describe('POST /api/symptoms/suggest', () => {
     expect((await POST(makeRequest(validRequest) as any)).status).toBe(500);
   });
 
-  test('推論は low、思考の分を含む上限で Opus に依頼する', async () => {
+  test('推論は low、思考の分を含む上限で Sonnet に依頼する', async () => {
     await POST(makeRequest(validRequest) as any);
-    expect(mockCreate.mock.calls[0][0]).toMatchObject({ model: 'claude-opus-5-6', max_tokens: 3000, output_config: { effort: 'low' } });
+    expect(mockCreate.mock.calls[0][0]).toMatchObject({ model: 'claude-sonnet-5-6', max_tokens: 3000, output_config: { effort: 'low' } });
   });
 
   test('rate limit params (10 req/min per IP)', async () => {

@@ -353,11 +353,11 @@ test('existing provider aliases are supported without switching providers',async
  process.env.CLAUDE_API_KEY='synthetic-alias';process.env.CLAUDE_MODEL='alias-model';
  expect((await generateLineSupportDraft(history,facts,conversation)).state).toBe('ready');
 });
-test.each([undefined,' '])('without a pinned model (%j) the newest Opus is used at low effort',async value=>{
+test.each([undefined,' '])('without a pinned model (%j) the newest Sonnet is used at low effort',async value=>{
  delete process.env.CLAUDE_MODEL;if(value===undefined)delete process.env.LINE_SUPPORT_CLAUDE_MODEL;else process.env.LINE_SUPPORT_CLAUDE_MODEL=value;
- (Anthropic as unknown as jest.Mock).mockImplementation(()=>({messages:{create},models:{list:async()=>({data:[{id:'claude-opus-6',created_at:'2027-02-01T00:00:00Z'}]})}}));
- expect(await generateLineSupportDraft(history,facts,conversation)).toMatchObject({state:'ready',model:'claude-opus-6'});
- expect(create.mock.calls[0][0]).toMatchObject({model:'claude-opus-6',output_config:{effort:'low'}});
+ (Anthropic as unknown as jest.Mock).mockImplementation(()=>({messages:{create},models:{list:async()=>({data:[{id:'claude-sonnet-6',created_at:'2027-02-01T00:00:00Z'}]})}}));
+ expect(await generateLineSupportDraft(history,facts,conversation)).toMatchObject({state:'ready',model:'claude-sonnet-6'});
+ expect(create.mock.calls[0][0]).toMatchObject({model:'claude-sonnet-6',output_config:{effort:'low'}});
 });
 test.each(['key','quota','provenance'])('missing %s never calls a paid model',async part=>{
  if(part==='key'){delete process.env.ANTHROPIC_API_KEY;delete process.env.CLAUDE_API_KEY;}

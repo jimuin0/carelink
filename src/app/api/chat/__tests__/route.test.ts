@@ -7,7 +7,7 @@
  *   - Rate limiting (5 req/min per IP)
  *   - Messages array validation (role, content length)
  *   - Takes last 10 messages only
- *   - Claude (newest released Opus) API integration
+ *   - Claude (newest released Sonnet) API integration
  *   - Error handling (rate limit, invalid JSON, AI service error)
  */
 
@@ -346,18 +346,18 @@ describe('POST /api/chat', () => {
     expect(checkChatLimit).toHaveBeenCalledTimes(1);
   });
 
-  test('末尾の assistant は除いて送る（Opus は 400 にするため）', async () => {
+  test('末尾の assistant は除いて送る（Sonnet は 400 にするため）', async () => {
     await POST(makeRequest({ messages: [{ role: 'user', content: '質問' }, { role: 'assistant', content: '書き出し' }] }) as any);
     expect(mockMessagesCreate.mock.calls[0][0].messages).toEqual([{ role: 'user', content: '質問' }]);
   });
 
-  test('uses the fallback Opus at low effort when the model list cannot be read', async () => {
+  test('uses the fallback Sonnet at low effort when the model list cannot be read', async () => {
     await POST(
       makeRequest({ messages: [{ role: 'user', content: 'Test' }] }) as any
     );
 
     const call = mockMessagesCreate.mock.calls[0];
-    expect(call[0].model).toBe('claude-opus-5-6');
+    expect(call[0].model).toBe('claude-sonnet-5-6');
     expect(call[0].output_config).toEqual({ effort: 'low' });
   });
 

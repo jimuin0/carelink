@@ -19,79 +19,79 @@ beforeEach(async () => {
 });
 afterEach(() => { warn.mockRestore(); jest.useRealTimers(); });
 
-test('公開日が最新の正式版 Opus を選び、試験版・派生版・他系列・現役でないもの・日付の無いものは選ばない', async () => {
+test('公開日が最新の正式版 Sonnet を選び、試験版・派生版・他系列・現役でないもの・日付の無いものは選ばない', async () => {
   list.mockResolvedValue({ data: [
-    model('claude-opus-5-6', '2026-11-20T00:00:00Z'),
-    model('claude-opus-6', '2027-02-01T00:00:00Z', { lifecycle: 'active' }),
-    model('claude-opus-5-7-20270101', '2027-01-01T00:00:00Z'),
-    model('claude-opus-7-preview', '2027-05-01T00:00:00Z'),
-    model('claude-opus-7-fast', '2027-05-01T00:00:00Z'),
-    model('claude-sonnet-7', '2027-05-01T00:00:00Z'),
-    model('claude-opus-8', '2027-06-01T00:00:00Z', { lifecycle: 'deprecated' }),
-    model('claude-opus-9', 'unknown'),
+    model('claude-sonnet-5-6', '2026-11-20T00:00:00Z'),
+    model('claude-sonnet-6', '2027-02-01T00:00:00Z', { lifecycle: 'active' }),
+    model('claude-sonnet-5-7-20270101', '2027-01-01T00:00:00Z'),
+    model('claude-sonnet-7-preview', '2027-05-01T00:00:00Z'),
+    model('claude-sonnet-7-fast', '2027-05-01T00:00:00Z'),
+    model('claude-opus-7', '2027-05-01T00:00:00Z'),
+    model('claude-sonnet-8', '2027-06-01T00:00:00Z', { lifecycle: 'deprecated' }),
+    model('claude-sonnet-9', 'unknown'),
   ] });
-  await expect(lib.newestOpus(client)).resolves.toBe('claude-opus-6');
+  await expect(lib.newestSonnet(client)).resolves.toBe('claude-sonnet-6');
   expect(list).toHaveBeenCalledWith({ limit: 1000 }, expect.objectContaining({ timeout: 2000, maxRetries: 0 }));
 });
 
 test('一覧は1時間だけ保持し、過ぎたら読み直す', async () => {
   jest.useFakeTimers();
-  list.mockResolvedValueOnce({ data: [model('claude-opus-6', '2027-02-01T00:00:00Z')] })
-    .mockResolvedValueOnce({ data: [model('claude-opus-6-1', '2027-03-01T00:00:00Z')] });
-  await lib.newestOpus(client);
+  list.mockResolvedValueOnce({ data: [model('claude-sonnet-6', '2027-02-01T00:00:00Z')] })
+    .mockResolvedValueOnce({ data: [model('claude-sonnet-6-1', '2027-03-01T00:00:00Z')] });
+  await lib.newestSonnet(client);
   jest.setSystemTime(Date.now() + 59 * 60_000);
-  await expect(lib.newestOpus(client)).resolves.toBe('claude-opus-6');
+  await expect(lib.newestSonnet(client)).resolves.toBe('claude-sonnet-6');
   expect(list).toHaveBeenCalledTimes(1);
   jest.setSystemTime(Date.now() + 60_000);
-  await expect(lib.newestOpus(client)).resolves.toBe('claude-opus-6-1');
+  await expect(lib.newestSonnet(client)).resolves.toBe('claude-sonnet-6-1');
 });
 
 test('一覧を読めないときは予備で続け、1分間は読み直さず、選んだ後の失敗では最後のモデルを使う', async () => {
   jest.useFakeTimers();
   list.mockRejectedValueOnce(new Error('synthetic outage'))
-    .mockResolvedValueOnce({ data: [model('claude-opus-6', '2027-02-01T00:00:00Z')] })
+    .mockResolvedValueOnce({ data: [model('claude-sonnet-6', '2027-02-01T00:00:00Z')] })
     .mockRejectedValueOnce(new Error('synthetic outage'));
-  await expect(lib.newestOpus(client)).resolves.toBe(lib.FALLBACK_CLAUDE_MODEL);
-  await lib.newestOpus(client);
+  await expect(lib.newestSonnet(client)).resolves.toBe(lib.FALLBACK_CLAUDE_MODEL);
+  await lib.newestSonnet(client);
   expect(list).toHaveBeenCalledTimes(1);
   jest.setSystemTime(Date.now() + 60_000);
-  await expect(lib.newestOpus(client)).resolves.toBe('claude-opus-6');
+  await expect(lib.newestSonnet(client)).resolves.toBe('claude-sonnet-6');
   jest.setSystemTime(Date.now() + 60 * 60_000);
-  await expect(lib.newestOpus(client)).resolves.toBe('claude-opus-6');
+  await expect(lib.newestSonnet(client)).resolves.toBe('claude-sonnet-6');
   expect(list).toHaveBeenCalledTimes(3);
 });
 
-test('正式版の Opus が一覧に無ければ予備を使う', async () => {
+test('正式版の Sonnet が一覧に無ければ予備を使う', async () => {
   list.mockResolvedValue({ data: [] });
-  await expect(lib.newestOpus(client)).resolves.toBe(lib.FALLBACK_CLAUDE_MODEL);
+  await expect(lib.newestSonnet(client)).resolves.toBe(lib.FALLBACK_CLAUDE_MODEL);
 });
 
 test.each([400, 403, 404])('新しいモデルが %i で受け付けないときは予備で1回だけ送り直し、以後は予備を使う', async status => {
-  list.mockResolvedValue({ data: [model('claude-opus-6', '2027-02-01T00:00:00Z')] });
+  list.mockResolvedValue({ data: [model('claude-sonnet-6', '2027-02-01T00:00:00Z')] });
   create.mockRejectedValueOnce(rejected(status));
   await expect(lib.createClaudeMessage(client, request)).resolves.toMatchObject({ model: lib.FALLBACK_CLAUDE_MODEL });
   await lib.createClaudeMessage(client, request);
-  expect(create.mock.calls.map(call => call[0].model)).toEqual(['claude-opus-6', lib.FALLBACK_CLAUDE_MODEL, lib.FALLBACK_CLAUDE_MODEL]);
+  expect(create.mock.calls.map(call => call[0].model)).toEqual(['claude-sonnet-6', lib.FALLBACK_CLAUDE_MODEL, lib.FALLBACK_CLAUDE_MODEL]);
   expect(JSON.stringify(warn.mock.calls)).not.toContain('private');
 });
 
 test('予備でも受け付けられない（入力が原因の）400 では、選んだモデルを変えない', async () => {
-  list.mockResolvedValue({ data: [model('claude-opus-6', '2027-02-01T00:00:00Z')] });
+  list.mockResolvedValue({ data: [model('claude-sonnet-6', '2027-02-01T00:00:00Z')] });
   create.mockRejectedValue(rejected(400));
   await expect(lib.createClaudeMessage(client, request)).rejects.toThrow('synthetic');
   expect(create).toHaveBeenCalledTimes(2);
-  await expect(lib.newestOpus(client)).resolves.toBe('claude-opus-6');
+  await expect(lib.newestSonnet(client)).resolves.toBe('claude-sonnet-6');
 });
 
 test.each([429, 500, undefined])('受け付け済みかもしれない失敗（%s）は送り直さない', async status => {
-  list.mockResolvedValue({ data: [model('claude-opus-6', '2027-02-01T00:00:00Z')] });
+  list.mockResolvedValue({ data: [model('claude-sonnet-6', '2027-02-01T00:00:00Z')] });
   create.mockRejectedValue(rejected(status));
   await expect(lib.createClaudeMessage(client, request)).rejects.toThrow('synthetic');
   expect(create).toHaveBeenCalledTimes(1);
 });
 
 test('原因が空の失敗も、そのまま失敗として返す', async () => {
-  list.mockResolvedValue({ data: [model('claude-opus-6', '2027-02-01T00:00:00Z')] });
+  list.mockResolvedValue({ data: [model('claude-sonnet-6', '2027-02-01T00:00:00Z')] });
   create.mockRejectedValue(null);
   await expect(lib.createClaudeMessage(client, request)).rejects.toBeNull();
 });
@@ -105,8 +105,8 @@ test('予備のモデル自身が受け付けないときは送り直さない',
 
 test('固定したモデルは一覧を読まずに使い、廃止されていれば予備に切り替える', async () => {
   const signal = new AbortController().signal;
-  await expect(lib.createClaudeMessage(client, request, { pinned: 'claude-opus-5-5', signal })).resolves.toMatchObject({ model: 'claude-opus-5-5' });
-  expect(create).toHaveBeenCalledWith({ ...request, model: 'claude-opus-5-5' }, { signal });
+  await expect(lib.createClaudeMessage(client, request, { pinned: 'claude-sonnet-5-5', signal })).resolves.toMatchObject({ model: 'claude-sonnet-5-5' });
+  expect(create).toHaveBeenCalledWith({ ...request, model: 'claude-sonnet-5-5' }, { signal });
   create.mockRejectedValueOnce(rejected(404));
   await expect(lib.createClaudeMessage(client, request, { pinned: 'claude-old' })).resolves.toMatchObject({ model: lib.FALLBACK_CLAUDE_MODEL });
   expect(list).not.toHaveBeenCalled();

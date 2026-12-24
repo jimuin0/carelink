@@ -167,12 +167,12 @@ test('B2-12: フラグ付きの口コミを除外し、text 以外の応答は 5
   expect(res.status).toBe(500);
 });
 
-test('GET: 推論 low の Opus に依頼し、途中で切れた要約は使わない → 500', async () => {
+test('GET: 推論 low の Sonnet に依頼し、途中で切れた要約は使わない → 500', async () => {
   mockAnonFrom.mockReturnValue(profileSingle(true));
   mockAdminFrom.mockReturnValue(reviewsChain(SAMPLE_REVIEWS));
   getMockCreate().mockResolvedValue({ stop_reason: 'max_tokens', content: [{ type: 'text', text: 'この施設は' }] });
   expect((await GET(makeRequest())).status).toBe(500);
-  expect(getMockCreate().mock.calls.at(-1)[0]).toMatchObject({ model: 'claude-opus-5-6', max_tokens: 2048, output_config: { effort: 'low' } });
+  expect(getMockCreate().mock.calls.at(-1)[0]).toMatchObject({ model: 'claude-sonnet-5-6', max_tokens: 2048, output_config: { effort: 'low' } });
 });
 
 // 【2026年7月29日】プロンプトインジェクション対策の回帰防止。口コミ本文に含まれる

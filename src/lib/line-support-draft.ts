@@ -105,7 +105,7 @@ function unavailable(reason:DraftFailure){
 export async function generateLineSupportDraft(history: SupportHistory, knowledge: LineSupportKnowledge,conversationId:string) {
   // A dedicated support credential must not silently charge the common AI account.
   const key = process.env.CLAUDE_API_KEY || process.env.ANTHROPIC_API_KEY;
-  // Optional pin. Without it the newest released Opus is used.
+  // Optional pin. Without it the newest released Sonnet is used.
   const pinned = (process.env.LINE_SUPPORT_CLAUDE_MODEL || process.env.CLAUDE_MODEL)?.trim();
   const limit = chatDailyLimit(process.env.AI_CHAT_DAILY_REQUEST_LIMIT);
   if (!key || limit === null || !knowledge.deployment || !/^[a-f0-9]{40}$/.test(knowledge.deployment) || !z.uuid().safeParse(conversationId).success) return unavailable('configuration');

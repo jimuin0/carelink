@@ -217,12 +217,12 @@ test('POST: Anthropic が空コンテンツ返却 → 200 で reply が空', asy
   expect(json.reply).toBe('');
 });
 
-test('POST: 先頭が思考ブロックでも答えを返し、推論 low の Opus に依頼する', async () => {
+test('POST: 先頭が思考ブロックでも答えを返し、推論 low の Sonnet に依頼する', async () => {
   mockAnonFrom.mockReturnValue(memberSingle({ role: 'owner' }));
   getMockCreate().mockResolvedValue({ stop_reason: 'end_turn', content: [{ type: 'thinking', thinking: '' }, { type: 'text', text: '答え' }] });
   const res = await POST(makeRequest({ message: '質問' }));
   expect(await res.json()).toEqual({ reply: '答え' });
-  expect(getMockCreate().mock.calls[0][0]).toMatchObject({ model: 'claude-opus-5-6', max_tokens: 2048, output_config: { effort: 'low' } });
+  expect(getMockCreate().mock.calls[0][0]).toMatchObject({ model: 'claude-sonnet-5-6', max_tokens: 2048, output_config: { effort: 'low' } });
 });
 
 test('POST: 途中で切れた答えは返さない → 500', async () => {

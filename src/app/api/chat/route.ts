@@ -67,7 +67,7 @@ export const POST = withRoute(async (request) => {
   // Drop leading assistant turns (e.g. the UI greeting, or a cut by slice)
   // so a malformed history never spends the paid daily quota on a 4xx.
   while (validMessages.length > 0 && validMessages[0].role === 'assistant') validMessages.shift();
-  // Opus also rejects a conversation that ends with an assistant turn.
+  // Sonnet also rejects a conversation that ends with an assistant turn.
   while (validMessages.at(-1)?.role === 'assistant') validMessages.pop();
 
   if (validMessages.length === 0) {

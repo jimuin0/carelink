@@ -1,7 +1,7 @@
 /**
  * AIレビュー要約 API（v8.29）
  * GET /api/admin/review-summary?facility_id=xxx
- * Claude（最新の Opus）でレビューを要約して施設ページに表示する
+ * Claude（最新の Sonnet）でレビューを要約して施設ページに表示する
  */
 
 import { NextResponse } from 'next/server';
