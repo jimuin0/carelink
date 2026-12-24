@@ -1,11 +1,104 @@
 # CareLink Render Cron consolidation
 
-The canonical 17 business job schedules, endpoints, authentication, request timeout
-(300 seconds), HTTP success/failure rules, and existing health scripts are unchanged.
-GitHub's existing backup cron workflow is unchanged. The consolidation runs on Render,
+The October and November 2026 consolidations left the 17 canonical job schedules and
+GitHub's backup cron workflow unchanged. The December 2026 merge (next section) moves
+six schedules by five minutes and updates that backup workflow to match. Endpoints,
+authentication, the 300-second request timeout, HTTP success/failure rules and the
+health scripts are unchanged throughout. The consolidation runs on Render,
 not ChatGPT scheduled tasks.
 
-## Retained services (four since 2026-11-13)
+## Business runner merge (2026-12-20, four services to two)
+
+The three business runners become one. Render charges at least $1 per cron service
+per month, so this saves about $2. `carelink-health-check` stays separate: a monitor
+must not share a service with what it watches.
+
+| Service after the merge | Runner ticks (UTC) | Jobs |
+| --- | --- | --- |
+| carelink-webhook-retry | */15 * * * * | all 16 business jobs, filtered by their canonical schedule |
+| carelink-health-check | 2,7,12,…,57 * * * * | unchanged |
+
+Render runs at most one instance of a cron service and delays the next run until the
+active one finishes (https://render.com/docs/cronjobs). Merging the old ticks as they
+were would leave five minutes between ticks, the same as the request timeout, so a slow
+09:00 job could delay the 09:05 reminder past its startup window. Six jobs therefore
+move five minutes onto a quarter-hour tick (approved by the owner on 2026-12-20):
+
+| Job | JST before | JST after |
+| --- | --- | --- |
+| booking-reminder (sends only in the 9 o'clock run) | hourly :05 | hourly :00 |
+| threads-backfill | hourly :50 | hourly :45 |
+| weekly-report | Mon 07:10 | Mon 07:15 |
+| hpb-menu-scrape | 02:20 | 02:15 |
+| schema-drift-check | 02:40 | 02:45 |
+| threads-token-refresh | Wed 14:25 | Wed 14:30 |
+
+Ownership and times both switch at `CARELINK_CRON_MERGE_FROM`, decided by the nominal
+slot. While it is absent every service keeps its previous jobs and times, so deploying
+the code changes nothing. `CARELINK_CRON_MERGE_UNTIL` switches back the same way.
+
+Both values must be 01:52 UTC, which is 10:52 JST (`YYYY-MM-DDT01:52:00Z`); anything else
+is rejected and the run fails without calling a job. That instant is after the day's
+reminders, between two slots, and more than three hours before the next daily or weekly
+job, so a service whose deploy failed can be repaired before anything once-a-day is due.
+
+While `carelink-booking-reminder` is active it calls `booking-reminder` at :05 even when
+merged. Services that hold different values could otherwise each leave 9 o'clock JST to
+the other. The extra call cannot send twice (`sent_reminders` has a unique key on booking,
+date and kind); it ends when the service no longer exists.
+
+### Rules for both directions
+
+- Set a value at least two hours ahead. Every run logs `merge_from=… merge_until=…`.
+  Wait for a run of each of the three services and confirm the two values are identical.
+- Never move or remove a value that has been saved, even if a deploy failed: services
+  would hold different instants. Redeploy the failed service with the same value instead.
+- If a service still differs after the instant, keep repairing that service until 14:00
+  JST. From 14:25 JST (Wednesday) or 15:00 JST (other days) a daily or weekly job could be
+  without an owner; until the values match, run each such job by hand at its time with
+  `node scripts/cron-call.mjs <job>`, after the owner's confirmation. Reminders are covered
+  by the guard above.
+
+### Switch procedure (each production step needs the owner's confirmation)
+
+1. Merge the code with `CARELINK_CRON_MERGE_FROM` absent. The Blueprint no longer defines
+   `carelink-booking-reminder` and `carelink-daily-summary`; that alone does not stop or
+   delete them. Confirm in the logs that all three business services print
+   `merge_from=none merge_until=none`. Do not continue while one prints no such line: it
+   runs older code, would ignore the switch and run its jobs a second time.
+2. Add `CARELINK_CRON_MERGE_FROM` to `carelink-cron-env` and follow the rules above.
+3. After the instant, confirm in the logs that `carelink-webhook-retry` prints the moved
+   jobs, `carelink-daily-summary` prints `jobs=none`, and `carelink-booking-reminder` prints
+   only the :05 guard. Confirm the next 09:00 JST run called `booking-reminder`, and that
+   the daily jobs of one full day succeeded.
+4. Retire the two services. The plan was to suspend them; on 2026-12-21 the owner chose to
+   delete them instead (both deleted about 12:10 JST, after `carelink-webhook-retry` had run
+   the moved jobs from 11:00 JST, including `booking-reminder`). Only
+   `carelink-webhook-retry` and `carelink-health-check` remain in the Blueprint. Check the
+   next invoice for the saving.
+
+### Rollback
+
+The two services were deleted, so they must be recreated first. Every step changes
+production and needs the owner's confirmation.
+
+1. Restore their two entries in `render.yaml` from `git show abe6963^1:render.yaml`
+   (`carelink-booking-reminder`: `5,50 * * * *`, `node scripts/cron-dispatch.mjs hourly`;
+   `carelink-daily-summary`: `0,10,20,25,40 * * * *`, `node scripts/cron-dispatch.mjs
+   calendar`; both oregon, `fromGroup: carelink-cron-env`). Keep the drift tests in step,
+   merge, then sync the `carelink` Blueprint so Render creates them. They join
+   `carelink-cron-env`, so they receive the saved `CARELINK_CRON_MERGE_FROM`.
+2. Confirm they print the same `merge_from` as `carelink-webhook-retry`. From here the
+   reminder guard is active again.
+3. Add `CARELINK_CRON_MERGE_UNTIL` and follow the rules above. Leave
+   `CARELINK_CRON_MERGE_FROM` as it is. From the instant the previous owners and times are
+   back; earlier slots stay with the merged runner, even when a container starts late.
+
+To merge again later, after the rollback instant has passed, set a new future
+`CARELINK_CRON_MERGE_FROM` and clear `CARELINK_CRON_MERGE_UNTIL` in one save, then follow the
+rules above. Both the old pair and the new one mean "not merged" until the new instant.
+
+## Services before the merge (2026-11-13 to the switch above)
 
 | Service | Runner ticks (UTC) | Business jobs |
 | --- | --- | --- |

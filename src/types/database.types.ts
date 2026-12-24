@@ -7802,6 +7802,14 @@ export type Database = {
       }
       email_address_opted_out: { Args: { p_email: string }; Returns: boolean }
       enablelongtransactions: { Args: never; Returns: string }
+      enqueue_line_support_operator_notice: {
+        Args: {
+          p_conversation_id: string
+          p_event_id: string
+          p_unbound: boolean
+        }
+        Returns: undefined
+      }
       enqueue_moderation: { Args: { p_items: Json }; Returns: number }
       equals: { Args: { geom1: unknown; geom2: unknown }; Returns: boolean }
       facility_booking_ready: {

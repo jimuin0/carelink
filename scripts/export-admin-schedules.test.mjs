@@ -44,12 +44,12 @@ test('consolidated admin export preserves each business time and maps to the ret
     assert.equal(row.time, jstSchedule(job.schedule));
   }
   assert.deepEqual(result.find(r => r.job_id === 'flag-reviews').cron_services, ['carelink-webhook-retry']);
-  assert.deepEqual(result.find(r => r.job_id === 'threads-backfill').cron_services, ['carelink-booking-reminder']);
-  assert.deepEqual(result.find(r => r.job_id === 'weekly-report').cron_services, ['carelink-daily-summary']);
+  assert.deepEqual(result.find(r => r.job_id === 'threads-backfill').cron_services, ['carelink-webhook-retry']);
+  assert.deepEqual(result.find(r => r.job_id === 'weekly-report').cron_services, ['carelink-webhook-retry']);
   // Both monitors run on the single retained monitor service.
   assert.deepEqual(result.find(r => r.job_id === 'cron-heartbeat').cron_services, ['carelink-health-check']);
   assert.equal(result.find(r => r.job_id === 'health-check').time, '5分ごと');
-  assert.throws(() => exportSchedules(jobs, blueprint.replace('5,50 * * * *', '5 * * * *')));
+  assert.throws(() => exportSchedules(jobs, blueprint.replace('*/15 * * * *', '*/5 * * * *')));
   assert.throws(() => exportSchedules(jobs.slice(1), blueprint));
   assert.throws(() => exportSchedules([...jobs, jobs[0]], blueprint));
 });

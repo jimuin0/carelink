@@ -3,7 +3,7 @@ import { spawnSync } from 'node:child_process';
 import { pathToFileURL } from 'node:url';
 import { join } from 'node:path';
 
-function run(script: string, args: string[], options: {at?: string; cutover?: string; fail?: string; mode?: string; render?: boolean} = {}) {
+function run(script: string, args: string[], options: {at?: string; cutover?: string; merge?: string; until?: string; fail?: string; mode?: string; render?: boolean} = {}) {
   const url = pathToFileURL(join(process.cwd(), 'scripts', script)).href;
   const program = `
     const RealDate = Date;
@@ -33,6 +33,8 @@ function run(script: string, args: string[], options: {at?: string; cutover?: st
     env: {
       CARELINK_BASE_URL: 'https://carelink.example.invalid', CRON_SECRET: 'synthetic-fixture-token',
       CARELINK_CRON_DISPATCH_FROM: options.cutover ?? '2026-10-19T05:52:00Z',
+      CARELINK_CRON_MERGE_FROM: options.merge ?? '',
+      CARELINK_CRON_MERGE_UNTIL: options.until ?? '',
       RENDER_SERVICE_ID: options.render ? 'synthetic-render-id' : '',
     },
   });
@@ -117,4 +119,35 @@ test('a missed slot with no due jobs still fails visibly', () => {
   const r = run('cron-dispatch.mjs', ['hourly'], {at: '2026-10-19T07:02:00Z', cutover: ''});
   expect(r.status).toBe(1);
   expect(r.stderr).toContain('MISSED hourly slot=2026-10-19T06:50:00.000Z delay=720s jobs=none');
+});
+
+test('after the merge one run calls every due peer and the retired runners keep only the reminder guard', () => {
+  const merge = '2026-10-19T01:52:00Z';
+  const all = run('cron-dispatch.mjs', ['quarter-hour'], {at: '2026-10-20T00:00:20Z', merge, fail: 'flag-reviews'});
+  expect(all.status).toBe(1); // One failing peer stays visible...
+  expect(all.stdout).toContain('booking-reminder 成功: HTTP 200'); // ...and cannot stop the reminder.
+  expect(all.stdout).toContain('webhook-retry 成功: HTTP 200');
+  expect(all.stdout).toContain('quarter-hour merge_from=2026-10-19T01:52:00.000Z merge_until=none');
+  const guard = run('cron-dispatch.mjs', ['hourly'], {at: '2026-10-20T00:05:20Z', merge});
+  expect(guard.status).toBe(0);
+  expect(guard.stdout).toContain('booking-reminder 成功: HTTP 200');
+  const retired = run('cron-dispatch.mjs', ['hourly'], {at: '2026-10-20T00:50:20Z', merge});
+  expect(retired.status).toBe(0);
+  expect(retired.stdout).toContain('jobs=none');
+  expect(retired.stdout).not.toContain('fixture request');
+});
+test('after a rollback instant the reminder belongs to its previous runner only', () => {
+  const options = {merge: '2026-10-19T01:52:00Z', until: '2026-10-20T01:52:00Z'};
+  const single = run('cron-dispatch.mjs', ['quarter-hour'], {...options, at: '2026-10-21T00:00:20Z'});
+  const previous = run('cron-dispatch.mjs', ['hourly'], {...options, at: '2026-10-21T00:05:20Z'});
+  expect(single.status).toBe(0);
+  expect(single.stdout).not.toContain('booking-reminder');
+  expect(single.stdout).toContain('merge_until=2026-10-20T01:52:00.000Z');
+  expect(previous.status).toBe(0);
+  expect(previous.stdout).toContain('booking-reminder 成功: HTTP 200');
+});
+test.each(['merge', 'until'])('a %s value other than 10:52 JST fails without making a request', name => {
+  const r = run('cron-dispatch.mjs', ['quarter-hour'], {[name]: '2026-10-19T05:52:00Z'});
+  expect(r.status).toBe(1);
+  expect(r.stdout).not.toContain('fixture request');
 });
