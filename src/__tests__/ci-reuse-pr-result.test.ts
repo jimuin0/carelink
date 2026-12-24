@@ -9,6 +9,7 @@ import { spawnSync } from 'node:child_process';
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { load } from 'js-yaml';
 import { decide } from '../../scripts/ci-reuse-pr-result.mjs';
 
 const root = join(__dirname, '../..');
@@ -58,7 +59,7 @@ function good() {
 }
 type State = ReturnType<typeof good>;
 
-function judge(state: State) {
+function judge(state: State, jobs = ['verify']) {
   const routes: Record<string, unknown> = {
     [`commits/${AFTER}/pulls`]: state.pulls,
     [`commits/${AFTER}`]: state.merged,
@@ -78,7 +79,7 @@ function judge(state: State) {
     event: state.event,
     repo,
     workflow: 'schema-fingerprint.yml',
-    jobs: ['verify'],
+    jobs,
   });
 }
 
@@ -143,6 +144,19 @@ describe('PR の合格を使って main の検査を省く判定', () => {
     expect(result.reason).toContain(reason);
   });
 
+  it('対象のジョブが複数のときは、全部の合格を確かめられたときだけ省く', async () => {
+    const names = ['Lint', 'Unit', 'E2E'];
+    const state = good();
+    state.jobs = names.map((name, i) => ({ ...state.jobs[0], id: 500 + i, name }));
+    expect((await judge(state, names)).reuse).toBe(true);
+    for (const [i, name] of names.entries()) {
+      const broken = { ...state, jobs: state.jobs.map((job, j) => (i === j ? { ...job, conclusion: 'skipped' } : job)) };
+      const result = await judge(broken, names);
+      expect(result.reuse).toBe(false);
+      expect(result.reason).toContain(`「${name}」の合格を確かめられない`);
+    }
+  });
+
   it('直接の push（PR が無い）なら全部流す', async () => {
     const state = good();
     state.pulls = [];
@@ -202,5 +216,54 @@ describe('schema-fingerprint.yml の配線', () => {
     const reuse = workflow.slice(workflow.indexOf('\n  reuse:\n'), workflow.indexOf('\n  verify:\n'));
     expect(reuse).toMatch(/\n {4}timeout-minutes: 5\n/);
     expect(reuse).toMatch(/\n {4}continue-on-error: true\n/);
+  });
+});
+
+describe('ci.yml の配線', () => {
+  type Step = { if?: string; 'continue-on-error'?: unknown; run?: string; env?: Record<string, string> };
+  type Job = { name: string; needs?: string[]; if?: string; 'continue-on-error'?: unknown; 'timeout-minutes'?: number; permissions?: unknown; outputs?: unknown; steps: Step[] };
+  const { jobs, on } = load(readFileSync(join(root, '.github/workflows/ci.yml'), 'utf8')) as { jobs: Record<string, Job>; on: unknown };
+  const skipped = ['lint-typecheck', 'unit-test', 'e2e-test'];
+
+  it('PR と main の両方で起動し、判定は main への push だけで動く', () => {
+    expect(on).toEqual({ push: { branches: ['main'] }, pull_request: { branches: ['main'] } });
+    const { reuse } = jobs;
+    expect(reuse.if).toBe("github.event_name == 'push'");
+    expect(reuse['continue-on-error']).toBe(true);
+    expect(reuse['timeout-minutes']).toBe(5);
+    expect(reuse.permissions).toEqual({ contents: 'read', actions: 'read', 'pull-requests': 'read' });
+    expect(reuse.outputs).toEqual({ reuse: '${{ steps.decide.outputs.reuse }}' });
+    expect(reuse.steps.at(-1)?.env?.REUSE_WORKFLOW).toBe('ci.yml');
+  });
+
+  it('省く検査と、PR での合格を確かめる検査が一致する', () => {
+    const checked = jobs.reuse.steps.at(-1)?.env?.REUSE_JOBS.trim().split('\n');
+    expect(checked).toEqual(skipped.map((id) => jobs[id].name));
+    expect(Object.keys(jobs).filter((id) => jobs[id].needs?.includes('reuse'))).toEqual(skipped);
+    const notReused = "needs.reuse.outputs.reuse != 'true'";
+    expect(jobs['lint-typecheck'].if).toBe(`\${{ !cancelled() && ${notReused} }}`);
+    expect(jobs['unit-test'].if).toBe(`\${{ !cancelled() && ${notReused} }}`);
+    expect(jobs['e2e-test'].if).toBe(`\${{ !cancelled() && needs.lint-typecheck.result == 'success' && ${notReused} }}`);
+  });
+
+  it('秘密情報の検査・npm audit・外部の環境を読む検査は毎回流す', () => {
+    for (const id of ['security-scan', 'contract-test']) {
+      expect(jobs[id].needs).toBeUndefined();
+      expect(jobs[id].if).toBeUndefined();
+    }
+  });
+
+  it('PR のコメントは、判定の job が飛ばされても unit-test の合格後に動く', () => {
+    expect(jobs['pr-comment'].needs).toEqual(['unit-test']);
+    expect(jobs['pr-comment'].if).toBe("${{ !cancelled() && github.event_name == 'pull_request' && needs.unit-test.result == 'success' }}");
+  });
+
+  // ジョブの合格だけを見て省くので、検査の段が飛ばされたまま合格にならないことを固定する。
+  it('省く検査の段は、後始末と結果の保存を除いて条件つきにしない', () => {
+    for (const id of skipped) {
+      expect(jobs[id]['continue-on-error']).toBeUndefined();
+      expect(jobs[id].steps.filter((step) => step['continue-on-error'] !== undefined)).toEqual([]);
+      expect(jobs[id].steps.filter((step) => step.if !== undefined && step.if !== 'always()')).toEqual([]);
+    }
   });
 });
