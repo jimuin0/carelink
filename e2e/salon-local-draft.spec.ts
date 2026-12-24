@@ -148,6 +148,8 @@ test('manual import of the same saved original input adopts its revision and fen
   await isolated(context); await ready(page); await step3(page); const saved = await save(page);
   page.once('dialog', dialog => dialog.accept()); await page.reload(); await openTools(page);
   await expect(optIn(page)).toBeDisabled();
+  // 画面の準備が終わるまで入力欄は無効。setInputFiles は有効になるのを待たないので、先に確かめる。
+  await expect(page.getByLabel('保存ファイルから復元')).toBeEnabled();
   await page.getByLabel('保存ファイルから復元').setInputFiles({ name: 'synthetic-backup.json', mimeType: 'application/json',
     buffer: Buffer.from(JSON.stringify(saved.backup)) });
   await expect(page.locator('#reg-facility-name')).toHaveValue('端末下書きの合成店舗');
@@ -172,6 +174,8 @@ test('different manual input cannot replace a saved draft; explicit clearing per
   const latest = await raw(page); page.once('dialog', dialog => dialog.accept()); await page.reload(); await openTools(page);
   await expect(optIn(page)).toBeDisabled();
   const file = { name: 'synthetic-earlier.json', mimeType: 'application/json', buffer: Buffer.from(JSON.stringify(earlier.backup)) };
+  // 画面の準備が終わるまで入力欄は無効。setInputFiles は有効になるのを待たないので、先に確かめる。
+  await expect(page.getByLabel('保存ファイルから復元')).toBeEnabled();
   await page.getByLabel('保存ファイルから復元').setInputFiles(file);
   await expect(section(page).getByText(/この端末に別の下書きがあります/)).toBeVisible();
   await expect(page.locator('#reg-facility-name')).toHaveValue('');

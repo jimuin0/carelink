@@ -1,7 +1,23 @@
 #!/bin/bash
 set -euo pipefail
-PG_BIN=${PG_BIN:-/usr/local/opt/postgresql@17/bin}
 cd "$(dirname "$0")/.."
+if [[ "$OSTYPE" == darwin* ]]; then
+  tool="$HOME/.agents/bin/db-test"
+  [[ -x "$tool" ]] || { echo "db-test が使えないため保留" >&2; exit 75; }
+  files=(scripts/test-review-count-private-local.sh
+         supabase/migrations/20261023110100_review_helpful_counts_rpc.sql
+         supabase/migrations/20261028023012_review_counts_private_helper.sql)
+  sha=$(git rev-parse --verify HEAD)
+  git diff --quiet "$sha" -- "${files[@]}" || { echo "未確定の試験入力があるため保留" >&2; exit 75; }
+  git archive "$sha" -- "${files[@]}" |
+    "$tool" run --profile pg17 --timeout 300 --tar -- sh -ec '
+      export PG_BIN=/usr/lib/postgresql/17/bin
+      bash scripts/test-review-count-private-local.sh
+      test "$(wc -l </proc/sysvipc/shm)" -eq 1
+    '
+  exit
+fi
+PG_BIN=${PG_BIN:-/usr/local/opt/postgresql@17/bin}
 TEST_DIR=$(mktemp -d /tmp/carelink-review-count.XXXXXX)
 cleanup() { "$PG_BIN/pg_ctl" -D "$TEST_DIR/data" -m fast stop >/dev/null 2>&1 || true; rm -rf "$TEST_DIR"; }
 trap cleanup EXIT

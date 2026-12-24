@@ -1,0 +1,17 @@
+{
+  "profile": "carelink-ci-1216",
+  "identity": "colima-carelink-ci-1216 178f53b2-cfd4-4b6e-b927-49cb9f3deec2",
+  "cpus": 4,
+  "memoryGiB": 12,
+  "dataDiskGiB": 48,
+  "rootDiskGiB": 20,
+  "images": {
+    "ghcr.io/supabase/postgres:17.6.1.132": "ghcr.io/supabase/postgres@sha256:e09e93a61ed1560caf4be79c9eb29401875bea74b12aec4657cb08bf34ea3a13",
+    "ghcr.io/supabase/gotrue:v2.189.0": "ghcr.io/supabase/gotrue@sha256:385184459f57569c54c25209f51f3b2be99ddd7c4ce9e3555b5d3eea8447b7cf",
+    "ghcr.io/supabase/postgrest:v14.15": "ghcr.io/supabase/postgrest@sha256:2f8e7b656f09db697a8875177694b417b35cb76c21370de07fc54e711e902326",
+    "ghcr.io/supabase/storage-api:v1.60.2": "ghcr.io/supabase/storage-api@sha256:a7da87804e977a93dfa7963cc6353aa30d69f5cdd03e35dcd63ccee43c0a21f5",
+    "ghcr.io/supabase/kong:2.8.1": "ghcr.io/supabase/kong@sha256:1b53405d8680a09d6f44494b7990bf7da2ea43f84a258c59717d4539abf09f6d",
+    "ghcr.io/supabase/postgres-meta:v0.96.6": "public.ecr.aws/supabase/postgres-meta@sha256:a84cc713585eea7b401e4a2561ec4a1e48c87083d1c7ecb4502f204bb4391300",
+    "mcr.microsoft.com/playwright:v1.59.1-noble": "mcr.microsoft.com/playwright@sha256:b0ab6f3cb99aa7803adbc14d9027ec1785fc6e433b97e134e0f8fe61683b6b53"
+  }
+}

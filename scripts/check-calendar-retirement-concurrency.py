@@ -2,6 +2,10 @@
 import json, os, queue, subprocess, sys, threading, time, uuid
 from pathlib import Path
 
+from disposable_db_guard import require_disposable_database
+
+require_disposable_database()
+
 ROOT = Path(__file__).resolve().parents[1]
 PSQL = 'psql'
 LOCAL = sys.argv[1:] == ['--local-shadow']

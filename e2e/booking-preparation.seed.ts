@@ -1,8 +1,9 @@
+import { managedVM } from '../scripts/managed-vm.cjs';
 import type { SupabaseClient } from '@supabase/supabase-js';
 
 /** Explicit synthetic facts, never inferred production opening hours/photos. */
 export async function confirmSyntheticBookingPreparation(db: SupabaseClient, facilityId: string) {
-  if (process.env.CI !== 'true' || process.env.GITHUB_ACTIONS !== 'true'
+  if (process.env.CI !== 'true' || (process.env.GITHUB_ACTIONS !== 'true' && !managedVM())
     || process.env.NEXT_PUBLIC_SUPABASE_URL !== 'https://localhost:54330'
     || process.env.PLAYWRIGHT_BASE_URL !== 'https://localhost:3000') {
     throw new Error('booking preparation seed requires the managed disposable HTTPS CI lifecycle');
