@@ -251,6 +251,8 @@ test('manual original-photo backup survives reload beyond capability lifetime, r
   await page.reload();
   await expect(page.locator('#reg-facility-name')).toBeEnabled();
   await expect(page.locator('#reg-facility-name')).toHaveValue('');
+  // 画面の準備が終わるまで入力欄は無効。setInputFiles は有効になるのを待たないので、先に確かめる。
+  await expect(page.getByLabel('保存ファイルから復元', { exact: true })).toBeEnabled();
   await page.getByLabel('保存ファイルから復元', { exact: true }).setInputFiles({
     name: 'synthetic-carelink-draft.json', mimeType: 'application/json', buffer: Buffer.from(JSON.stringify(backup)),
   });
