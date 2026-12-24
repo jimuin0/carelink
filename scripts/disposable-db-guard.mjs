@@ -1,6 +1,6 @@
 // 使い捨て DB へ接続する検査スクリプトの共通の入口確認（DB・Docker に触る前に呼ぶ）。
-// 通すのは次の2つだけ。どちらも環境変数だけでは満たせないので、Mac 上では必ず止まる。
-//   1. GitHub hosted の Linux ランナー（自己ホストは Mac と資源を共有し得るため不可）
+// 通すのは次の2つだけ。どちらも環境変数だけでは満たせないので、Mac と、Mac 上の Linux コンテナ・VM では止まる。
+//   1. GitHub hosted の Linux ランナー本体（自己ホストは Mac と資源を共有し得るため不可）
 //   2. 外への経路も Docker ソケットも無い Linux コンテナ（共通 db-test の隔離環境）
 // 同じ判定を scripts/disposable_db_guard.py にも置き、src/__tests__/disposable-db-guard.test.ts で一致を確かめる。
 import { existsSync, readFileSync } from 'node:fs';
@@ -32,7 +32,11 @@ export function disposableDatabaseProblem(env = process.env, host = realHost) {
   }
   if (env.GITHUB_ACTIONS !== undefined) {
     if (env.GITHUB_ACTIONS !== 'true' || env.CI !== 'true') return 'GitHub Actions の指定が不完全です';
-    if (env.RUNNER_ENVIRONMENT && env.RUNNER_ENVIRONMENT !== 'github-hosted') return '自己ホストのランナーでは実行できません';
+    if (env.RUNNER_ENVIRONMENT !== 'github-hosted') return 'GitHub hosted のランナーと確認できません';
+    try {
+      if (['/.dockerenv', '/run/.containerenv'].some(host.exists)) return 'コンテナ内の GitHub Actions 指定は使えません';
+      if (!host.exists('/opt/hostedtoolcache')) return 'GitHub hosted のランナー本体ではありません';
+    } catch { return '隔離状態を確認できません'; }
     return null;
   }
   try {

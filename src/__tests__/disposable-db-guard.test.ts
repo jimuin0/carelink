@@ -11,21 +11,25 @@ const root = join(__dirname, '../..');
 const scriptsDir = join(root, 'scripts');
 const ROUTE = 'Iface\tDestination\tGateway\n';
 const V6_LO = `${'0'.repeat(32)} 00 ${'0'.repeat(32)} 00 ${'0'.repeat(32)} ffffffff 00000001 00000000 00200200       lo\n`;
-const hosted = { CI: 'true', GITHUB_ACTIONS: 'true', PGHOST: 'localhost' };
+const hosted = { CI: 'true', GITHUB_ACTIONS: 'true', RUNNER_ENVIRONMENT: 'github-hosted', PGHOST: 'localhost' };
+const runner = ['/opt/hostedtoolcache'];
 const sealed = { files: ['/.dockerenv'], route: ROUTE, route6: V6_LO };
 
 type Case = { name: string; ok: boolean; platform?: string; env?: Record<string, string>;
   files?: string[]; route?: string | null; route6?: string };
 const cases: Case[] = [
-  { name: 'GitHub hosted Linux', ok: true, env: hosted },
-  { name: 'GitHub hosted と明示', ok: true, env: { ...hosted, RUNNER_ENVIRONMENT: 'github-hosted' } },
+  { name: 'GitHub hosted Linux', ok: true, env: hosted, files: runner },
+  { name: 'ランナーの種類が不明', ok: false, env: { ...hosted, RUNNER_ENVIRONMENT: '' }, files: runner },
+  { name: 'Linux コンテナでの GitHub Actions の偽装', ok: false, ...sealed, env: hosted, files: ['/.dockerenv', ...runner] },
+  { name: 'Podman コンテナでの偽装', ok: false, env: hosted, files: ['/run/.containerenv', ...runner] },
+  { name: 'Linux VM での偽装', ok: false, env: hosted },
   { name: '外部経路の無い隔離コンテナ', ok: true, ...sealed },
   { name: '隔離コンテナ内の Unix ソケット', ok: true, ...sealed, env: { PGHOST: '/tmp/pg' } },
   { name: '通常の Mac', ok: false, platform: 'darwin' },
   { name: 'Mac での GitHub Actions の偽装', ok: false, platform: 'darwin', env: hosted },
   { name: 'Mac での隔離コンテナの偽装', ok: false, platform: 'darwin', ...sealed },
-  { name: '自己ホストのランナー', ok: false, env: { ...hosted, RUNNER_ENVIRONMENT: 'self-hosted' } },
-  { name: 'CI の指定が無い偽装', ok: false, env: { GITHUB_ACTIONS: 'true' } },
+  { name: '自己ホストのランナー', ok: false, env: { ...hosted, RUNNER_ENVIRONMENT: 'self-hosted' }, files: runner },
+  { name: 'CI の指定が無い偽装', ok: false, env: { GITHUB_ACTIONS: 'true', RUNNER_ENVIRONMENT: 'github-hosted' }, files: runner },
   { name: 'GITHUB_ACTIONS の値が不正', ok: false, ...sealed, env: { GITHUB_ACTIONS: '', CI: 'true' } },
   { name: 'コンテナではない Linux', ok: false, ...sealed, files: [] },
   { name: 'Docker ソケットの共有', ok: false, ...sealed, files: ['/.dockerenv', '/var/run/docker.sock'] },
@@ -33,10 +37,10 @@ const cases: Case[] = [
   { name: '外部への IPv4 経路', ok: false, ...sealed, route: `${ROUTE}eth0\t00000000\t010011AC\n` },
   { name: '外部への IPv6 経路', ok: false, ...sealed, route6: V6_LO.replace(/lo\n$/, 'eth0\n') },
   { name: '経路を読めない', ok: false, ...sealed, route: null },
-  { name: '外部の DB', ok: false, env: { ...hosted, PGHOST: 'db.production.invalid' } },
+  { name: '外部の DB', ok: false, env: { ...hosted, PGHOST: 'db.production.invalid' }, files: runner },
   { name: 'localhost に似せた外部の DB', ok: false, ...sealed, env: { PGHOST: 'localhost.production.invalid' } },
   ...['PGSERVICE', 'PGSERVICEFILE', 'PGHOSTADDR'].map(key => (
-    { name: `${key} による別経路`, ok: false, env: { ...hosted, [key]: 'other' } })),
+    { name: `${key} による別経路`, ok: false, env: { ...hosted, [key]: 'other' }, files: runner })),
 ];
 
 const runJs = `
@@ -72,14 +76,26 @@ test('許可する環境と拒否する環境（JavaScript と Python で同じ�
 });
 
 // DB や共有 Docker に触る手動・CI 用スクリプト。新しく足したものも自動で対象になる。
-const DB_CLIENT = /['"]psql['"]|\(psql |supabase_db_carelink|'docker', 'inspect'/;
+const DB_CLIENT = /\bpsql\b|\binitdb\b|\bpg_ctl\b|supabase_db_carelink|bin\/docker\b|\bdocker['", ]+(run|exec|compose|start|inspect)\b|\bsupabase['", ]+(start|db)\b/;
 // 独自の入口確認を持つもの（理由が無いものは足さない）。
 const OWN_GUARD: Record<string, string> = {
   'ci-isolation.mjs': 'hosted Linux と起動引数を自分で検査し、専用の試験がある',
+  'gen-stub-schema.mjs': 'SQL を出力するだけで DB へ接続しない（使い方の説明に psql が出る）',
+  'test-review-count-private-local.sh': 'Mac では共通 db-test へ渡すだけで、直接は initdb しない（下の試験で確かめる）',
 };
 const targets = readdirSync(scriptsDir)
   .filter(file => /\.(mjs|py|sh)$/.test(file) && !/\.test\./.test(file) && !(file in OWN_GUARD))
   .filter(file => DB_CLIENT.test(readFileSync(join(scriptsDir, file), 'utf8')));
+
+test('scripts/ 直下以外に、DB・Docker を起動するファイルを置かない（E2E は playwright.config.ts が止める）', () => {
+  const walk = (dir: string): string[] => readdirSync(join(root, dir), { withFileTypes: true }).flatMap(entry =>
+    entry.name === 'node_modules' ? [] : entry.isDirectory() ? walk(join(dir, entry.name)) : [join(dir, entry.name)]);
+  const files = ['scripts', 'tools', 'load-tests', 'tests'].flatMap(walk)
+    .filter(file => /\.([cm]?[jt]s|py|sh)$/.test(file) && !/\.test\./.test(file))
+    .filter(file => dirname(file) !== 'scripts' || !/\.(mjs|py|sh)$/.test(file));
+  expect(files.length).toBeGreaterThan(5);
+  expect(files.filter(file => DB_CLIENT.test(readFileSync(join(root, file), 'utf8')))).toEqual([]);
+});
 
 test('対象の走査が空振りしていない', () => {
   expect(targets.length).toBeGreaterThanOrEqual(35);
@@ -117,6 +133,20 @@ describe('許可されない環境では DB・Docker に触る前に止まる', 
       expect([mode, existsSync(join(dir, 'touched'))]).toEqual([mode, false]);
     }
   }, 60000);
+});
+
+test('口コミ件数の検査は、共通 db-test が無い Mac では initdb せずに保留する', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'carelink-guard-'));
+  try {
+    for (const tool of ['initdb', 'pg_ctl', 'psql']) {
+      writeFileSync(join(dir, tool), `#!/bin/sh\necho ${tool} >> "${dir}/touched"\nexit 1\n`);
+      chmodSync(join(dir, tool), 0o755);
+    }
+    const result = spawnSync('bash', [join(scriptsDir, 'test-review-count-private-local.sh')], { encoding: 'utf8', timeout: 20000,
+      env: { PATH: `${dir}:/usr/bin:/bin`, HOME: dir, NODE_ENV: 'test', OSTYPE: 'darwin25', PG_BIN: dir } });
+    expect(result.status).toBe(75);
+    expect(existsSync(join(dir, 'touched'))).toBe(false);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 
 test('E2E は所有を確かめられない環境では始まらず、一覧の取得だけができる', () => {

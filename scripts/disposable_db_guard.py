@@ -34,8 +34,12 @@ def disposable_database_problem(env=None, platform=None, exists=os.path.exists, 
     if 'GITHUB_ACTIONS' in env:
         if env['GITHUB_ACTIONS'] != 'true' or env.get('CI') != 'true':
             return 'GitHub Actions の指定が不完全です'
-        if env.get('RUNNER_ENVIRONMENT') and env['RUNNER_ENVIRONMENT'] != 'github-hosted':
-            return '自己ホストのランナーでは実行できません'
+        if env.get('RUNNER_ENVIRONMENT') != 'github-hosted':
+            return 'GitHub hosted のランナーと確認できません'
+        if any(exists(path) for path in ('/.dockerenv', '/run/.containerenv')):
+            return 'コンテナ内の GitHub Actions 指定は使えません'
+        if not exists('/opt/hostedtoolcache'):
+            return 'GitHub hosted のランナー本体ではありません'
         return None
     try:
         if not exists('/.dockerenv'):
