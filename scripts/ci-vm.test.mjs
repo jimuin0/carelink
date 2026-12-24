@@ -134,7 +134,8 @@ test('新設は、途中で外れたら止めておき、もう一度で続き�
     ['先に全体検査が動いている', { exists: false, identity: fresh, images: {}, fullCheckFrom: 1 }, [75, false, false, 0]],
     ['起動中に全体検査が始まった', { exists: false, identity: fresh, images: {}, fullCheckFrom: 2 }, [75, true, false, 0]],
     ['イメージの途中で全体検査が始まった', { exists: false, identity: fresh, images: {}, fullCheckFrom: 4 }, [75, true, false, 1]],
-    ['登録済みのVMがある', {}, [75, true, false, 0]],
+    ['識別情報の登録後に続きを行う', { images: partial }, [0, true, true, 1]],
+    ['新設の済んだVMがある', {}, [75, true, false, 0]],
     ['動いているVMがある', { running: true, identity: fresh, images: partial }, [75, false, true, 0]],
     ['設定が違うVMがある', { identity: fresh, change: config => { config.mounts = [{ location: '~' }]; } }, [75, false, false, 0]],
   ]) {

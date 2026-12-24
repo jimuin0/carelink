@@ -137,10 +137,10 @@ function create() {
   try {
     boot();
     hold(configProblems(listed(), lock, homedir()));
-    if (vm && docker('info', '--format', '{{.Name}} {{.ID}}') === lock.identity) throw new Held('登録済みのVMが既にあります。start を使ってください');
     const present = facts().images;
-    for (const [tag, source] of Object.entries(lock.images)) {
-      if (present[tag] === source.split('@')[1]) continue;
+    const missing = Object.entries(lock.images).filter(([tag, source]) => present[tag] !== source.split('@')[1]);
+    if (vm && !missing.length && docker('info', '--format', '{{.Name}} {{.ID}}') === lock.identity) throw new Held('新設の済んだVMが既にあります。start を使ってください');
+    for (const [tag, source] of missing) {
       if (otherFullCheckRunning()) throw new Held('他案件の全体検査が始まりました。終わってから create で続きを行ってください');
       execFileSync('docker', ['--host', `unix://${socket}`, 'pull', '--platform', 'linux/arm64', source], { env, stdio: 'inherit', timeout: 1800000 });
       docker('tag', source, tag);
