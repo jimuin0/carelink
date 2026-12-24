@@ -3,6 +3,8 @@ import assert from 'node:assert/strict';
 import { requireDedicatedDockerHost } from './local-docker-host.mjs';
 import { execFileSync, spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
+import { requireDisposableDatabase } from './disposable-db-guard.mjs';
+requireDisposableDatabase();
 
 const local = process.argv[2] === '--local-docker-shadow';
 assert.ok(process.argv.length === (local ? 3 : 2), 'unsupported runner mode');

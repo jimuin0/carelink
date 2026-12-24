@@ -1,3 +1,4 @@
+import { managedVM } from '../scripts/managed-vm.cjs';
 import { test, expect, devices, type Locator, type Page } from '@playwright/test';
 import { createClient } from '@supabase/supabase-js';
 import { randomUUID } from 'node:crypto';
@@ -173,7 +174,7 @@ test.describe('施設詳細: 予約バー', () => {
 
   // 施設は CI の使い捨て Supabase にだけ seed する（booking.spec.ts と同じ守り。本番・手元の DB には書かない）。
   test.beforeAll(async () => {
-    if (process.env.CI !== 'true' || process.env.GITHUB_ACTIONS !== 'true'
+    if (process.env.CI !== 'true' || (process.env.GITHUB_ACTIONS !== 'true' && !managedVM())
       || process.env.NEXT_PUBLIC_SUPABASE_URL !== 'https://localhost:54330'
       || process.env.PLAYWRIGHT_BASE_URL !== 'https://localhost:3000') {
       throw new Error('facility bottom bar fixture requires the managed disposable CI lifecycle');

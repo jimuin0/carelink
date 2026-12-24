@@ -12,6 +12,9 @@ it('actual RPC JSON preserves literals through generator, cron engine and CLI', 
     throw new Error('isolated shadow DB and local PGHOST are required');
   }
   const root = join(__dirname, '../..');
+  const { disposableDatabaseProblem } = await import(join(root, 'scripts/disposable-db-guard.mjs'));
+  const problem = disposableDatabaseProblem();
+  if (problem) throw new Error(problem);
   const generator = await import(join(root, 'scripts/fingerprint-json.mjs'));
   const cli = await import(join(root, 'scripts/schema-diff.mjs'));
   const sql = `BEGIN;

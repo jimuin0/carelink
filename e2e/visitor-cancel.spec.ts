@@ -1,3 +1,4 @@
+import { managedVM } from '../scripts/managed-vm.cjs';
 // 来院者（一般ユーザー）が自分の予約をマイページからキャンセルできることを実行証明する。
 // CI の隔離 Supabase 上でのみ動作（本番不可侵）。
 import { test, expect } from '@playwright/test';
@@ -7,7 +8,7 @@ import { VISITOR_BOOKING_FILE, VISITOR_MEMBER_BOOKING_MENU } from './visitor-can
 
 test('会員が新しく予約し、同じ予約を本人履歴で確認してキャンセルできる', async ({ page }) => {
   test.setTimeout(60_000);
-  if (process.env.CI !== 'true' || process.env.GITHUB_ACTIONS !== 'true'
+  if (process.env.CI !== 'true' || (process.env.GITHUB_ACTIONS !== 'true' && !managedVM())
     || process.env.NEXT_PUBLIC_SUPABASE_URL !== 'https://localhost:54330'
     || process.env.PLAYWRIGHT_BASE_URL !== 'https://localhost:3000') {
     throw new Error('member booking acceptance requires the managed disposable HTTPS CI lifecycle');

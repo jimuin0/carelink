@@ -20,20 +20,20 @@ npm run dev
 
 http://localhost:3000 でアクセス
 
-## ローカル DB（Supabase migration）
+## ローカル DB・E2E（隔離した専用環境だけで動かす）
 
-`supabase/migrations/*.sql` をローカルへ新規適用（fresh-apply）する場合は **Supabase CLI 2.104.0 以上**を使うこと。
+Mac では `supabase start`・`initdb`・`docker compose` などで試験用 DB を直接起動しない。PostgreSQL の共有メモリは Mac 全体で32枠しかなく、残骸が他の作業まで止めた事故があるため。
+結合試験と E2E は共通の `db-test` が、CareLink 専用の仮想環境の中で実行する。
 
 ```bash
-supabase --version   # 2.104.0 以上であること
-supabase start       # または: supabase db reset --local
+node scripts/ci-vm.mjs start                        # 専用VMを起動し、隔離条件を照合する
+~/.agents/bin/db-test --carelink-vm stack-contract  # migration 全件の新規適用と契約試験
+~/.agents/bin/db-test --carelink-vm stack-e2e       # 上に加えて E2E 全件
+node scripts/ci-vm.mjs stop                         # 残りが無いことを確かめて停止する
 ```
 
-> ⚠️ **CLI 2.75.0 以下では fresh-apply が失敗する**（既知の CLI バグ）。
-> 2.75.0 系のマイグレーション文分割器は「引数リスト付き `CREATE FUNCTION` の直後に別の文が続くファイル」を1チャンクにまとめてしまい、
-> `42601: cannot insert multiple commands into a prepared statement` で停止する（例: `20260420000003_booking_insert_rls.sql`）。
-> このバグは 2.104.0 で修正済み。CI（`.github/workflows/ci.yml`）も `supabase/setup-cli@v1` を `version: 2.104.0` にピン留めしている。
-> 古い CLI を使っている場合は `brew upgrade supabase` で更新する。
+終了コード 75 は「安全を確かめられないので保留」。構築・回収・異常時の手順は [docs/ci-vm.md](docs/ci-vm.md)。
+GitHub Actions では使い捨ての Linux 実行環境で Supabase CLI 2.104.0 以上を使う（2.75.0 以下は migration の新規適用が `42601` で失敗する）。
 
 ## 技術スタック
 

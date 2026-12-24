@@ -7,6 +7,8 @@ import { promisify } from 'node:util';
 import { createRequire } from 'node:module';
 import { createServer } from 'node:http';
 import { randomUUID } from 'node:crypto';
+import { requireDisposableDatabase } from './disposable-db-guard.mjs';
+requireDisposableDatabase();
 const require=createRequire(import.meta.url);
 const local=process.argv[2]==='--local-shadow';
 const database=local?'carelink_shadow_calendar_20261016':'carelink_shadow';

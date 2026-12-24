@@ -1,3 +1,4 @@
+import { managedVM } from '../scripts/managed-vm.cjs';
 // /register（店舗掲載登録）の送信 E2E。
 //
 // why（背景・docs/register-blocker-instructions.md）:
@@ -29,7 +30,7 @@ test.beforeAll(() => {
   // The checked-in workflow builds against its disposable DB and starts a new
   // app process (reuseExistingServer:false). An arbitrary localhost dev server
   // could use hosted credentials even when this test process uses local ones.
-  if (process.env.GITHUB_ACTIONS !== 'true' || process.env.CI !== 'true'
+  if ((process.env.GITHUB_ACTIONS !== 'true' && !managedVM()) || process.env.CI !== 'true'
     || process.env.NEXT_PUBLIC_SUPABASE_URL !== 'https://localhost:54330'
     || process.env.PLAYWRIGHT_BASE_URL !== 'https://localhost:3000'
     || process.env.SALON_REGISTRATION_V2_ENABLED !== 'true') {

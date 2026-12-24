@@ -2,6 +2,8 @@
 import assert from 'node:assert/strict';
 import { execFileSync, spawn } from 'node:child_process';
 import { readFileSync } from 'node:fs';
+import { requireDisposableDatabase } from './disposable-db-guard.mjs';
+requireDisposableDatabase();
 const shadowDocker = process.argv[2] === '--local-docker-shadow';
 const local = shadowDocker || process.argv[2] === '--local-docker';
 const actualProviderRole = local && !shadowDocker;

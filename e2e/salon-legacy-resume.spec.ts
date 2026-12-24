@@ -1,3 +1,4 @@
+import { managedVM } from '../scripts/managed-vm.cjs';
 import { test, expect, type Page, type Route, type Response } from '@playwright/test';
 import { createClient } from '@supabase/supabase-js';
 import { randomUUID, createHash } from 'node:crypto';
@@ -9,7 +10,7 @@ import sharp from 'sharp';
 // No global policy changes, production credentials, notifications or screenshots.
 test.use({ serviceWorkers: 'block', trace: 'off', screenshot: 'off', video: 'off' });
 test.beforeAll(() => {
-  if (process.env.GITHUB_ACTIONS !== 'true' || process.env.CI !== 'true'
+  if ((process.env.GITHUB_ACTIONS !== 'true' && !managedVM()) || process.env.CI !== 'true'
     || process.env.NEXT_PUBLIC_SUPABASE_URL !== 'https://localhost:54330'
     || process.env.PLAYWRIGHT_BASE_URL !== 'https://localhost:3000'
     || process.env.SALON_REGISTRATION_V2_ENABLED !== 'true'
@@ -250,6 +251,8 @@ test('manual original-photo backup survives reload beyond capability lifetime, r
   await page.reload();
   await expect(page.locator('#reg-facility-name')).toBeEnabled();
   await expect(page.locator('#reg-facility-name')).toHaveValue('');
+  // 画面の準備が終わるまで入力欄は無効。setInputFiles は有効になるのを待たないので、先に確かめる。
+  await expect(page.getByLabel('保存ファイルから復元', { exact: true })).toBeEnabled();
   await page.getByLabel('保存ファイルから復元', { exact: true }).setInputFiles({
     name: 'synthetic-carelink-draft.json', mimeType: 'application/json', buffer: Buffer.from(JSON.stringify(backup)),
   });

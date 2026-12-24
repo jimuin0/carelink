@@ -12,7 +12,8 @@
 #   scripts/gen-schema-fingerprint.sh            # 生成して所定パスへ書く
 #   scripts/gen-schema-fingerprint.sh --check    # 生成物とコミット済みを比較（書かない）
 #
-# 前提: psql が PATH にあり、PGHOST/PGPORT/PGUSER 等で空の Postgres に接続できること。
+# 前提: GitHub hosted の Linux か、共通 db-test の隔離コンテナ内（それ以外は終了コード 75 で保留）。
+#   psql が PATH にあり、PGHOST/PGPORT/PGUSER 等で空の Postgres に接続できること。
 #   CI では postgis 入りイメージの service を使う（バージョンは
 #   .github/workflows/schema-fingerprint.yml が唯一の宣言箇所）。
 #   ⚠️ 本番と **PostgreSQL メジャーバージョンを揃えること**。pg_get_constraintdef /
@@ -39,6 +40,9 @@ if [[ -n "$LOCALE" && ! "$LOCALE" =~ ^[A-Za-z0-9_.-]+$ ]]; then
   echo 'Invalid shadow locale.' >&2
   exit 1
 fi
+
+# 接続先の DB を作り直す処理なので、使い捨ての隔離環境と確かめられなければ始めない。
+node "$ROOT/scripts/disposable-db-guard.mjs"
 
 "${PSQL[@]}" -d postgres -c "DROP DATABASE IF EXISTS $DB;" >/dev/null
 if [[ -n "$LOCALE" ]]; then

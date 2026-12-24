@@ -1,5 +1,7 @@
 // Explicit isolated PG17 gate; never selected by npm test and never contacts providers.
 import { execFileSync, spawn } from 'node:child_process';
+import { requireDisposableDatabase } from './disposable-db-guard.mjs';
+requireDisposableDatabase();
 const db=process.env.CARELINK_POINTS_TEST_DB;
 const host=process.env.PGHOST;
 const container=process.env.CARELINK_POINTS_TEST_CONTAINER;
