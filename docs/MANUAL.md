@@ -115,7 +115,7 @@
 | @next/third-parties | サードパーティスクリプト最適化 | 16.x |
 | leaflet / @types/leaflet | 地図表示（MapView） | 1.9.x |
 | @react-map/japan | トップページ日本地図 | 1.0.x |
-| @anthropic-ai/sdk | AIチャット・レビュー要約・症状提案（Claude Haiku使用） | 0.90.0 |
+| @anthropic-ai/sdk | AIチャット・レビュー要約・症状提案（Claude の最新 Opus を自動選択） | 0.90.0 |
 | qrcode / @types/qrcode | QRコード生成（admin/qrcode） | 1.5.4 |
 | @playwright/test | E2Eテスト（homepage/search/booking/auth） | 1.49.0 |
 
@@ -556,7 +556,7 @@ Supabase (PostgreSQL + Storage)
 | `GOOGLE_CLIENT_SECRET` | Google OAuth2 クライアントシークレット（v8.42追加） | - | サーバーのみ | Vercel |
 | `RECAPTCHA_SECRET_KEY` | reCAPTCHA v3 秘密鍵（口コミBotスパム対策、`src/lib/recaptcha.ts`、v8.35追加） | - | サーバーのみ | Vercel |
 | `NEXT_PUBLIC_RECAPTCHA_SITE_KEY` | reCAPTCHA v3 サイトキー（v8.35追加） | - | クライアント | Vercel |
-| `ANTHROPIC_API_KEY` | Anthropic API キー（AIチャット/レビュー分析/症状提案、Claude Haiku使用） | - | サーバーのみ | Vercel |
+| `ANTHROPIC_API_KEY` | Anthropic API キー（AIチャット/レビュー分析/症状提案、Claude の最新 Opus を自動選択） | - | サーバーのみ | Vercel |
 
 > **NEXT_PUBLIC_** プレフィックス付き: クライアントJSバンドルに含まれる（公開される）
 > **プレフィックスなし** (`SLACK_WEBHOOK_URL`): サーバー側のAPI Route内でのみアクセス可能
@@ -654,7 +654,7 @@ GOOGLE_MAPS_API_KEY=your_google_maps_api_key_here
 # NEXT_PUBLIC_RECAPTCHA_SITE_KEY=your_recaptcha_site_key
 # RECAPTCHA_SECRET_KEY=your_recaptcha_secret_key
 
-# Anthropic AI（チャット/レビュー分析/症状提案、Claude Haiku使用）
+# Anthropic AI（チャット/レビュー分析/症状提案、Claude の最新 Opus を自動選択）
 # ANTHROPIC_API_KEY=sk-ant-xxxxxxxxxxxxxxxxxxxxxxxx
 ```
 
@@ -1897,20 +1897,20 @@ carelink-uploads/salons/{uuid}/photo.{ext}
 | 48 | `/api/google-calendar/sync` | POST | 必須 | 5回/60秒 | 予約→Googleカレンダー同期（booking_idから予定作成/更新）、v8.42 |
 | 49 | `/api/ab-test` | GET/POST | - | 10回/60秒 | A/Bテスト変数割り当て・結果記録（feature_flags/ab_tests） |
 | 50 | `/api/admin/accounting-export` | GET | 必須 | - | 会計データCSVエクスポート（freee/MoneyForward形式） |
-| 51 | `/api/admin/ai-support` | POST | 必須 | 5回/60秒 | AIサポートチャット（Anthropic Claude Haiku） |
+| 51 | `/api/admin/ai-support` | POST | 必須 | 5回/60秒 | AIサポートチャット（Anthropic Claude の最新 Opus） |
 | 52 | `/api/admin/api-keys` | GET/POST | 必須 | 5回/60秒 | APIキー管理（api_keys CRUD） |
 | 53 | `/api/admin/api-keys/[id]` | GET/PUT/DELETE | 必須 | 5回/60秒 | APIキー詳細・更新・削除 |
 | 54 | `/api/admin/facility-verify` | POST | 必須 | 5回/60秒 | 施設認証バッジ付与（facility_badges） |
 | 55 | `/api/admin/packages` | GET/POST | 必須 | 5回/60秒 | サービスパッケージ管理 |
 | 56 | `/api/admin/packages/[id]` | GET/PUT/DELETE | 必須 | 5回/60秒 | パッケージ詳細 |
-| 57 | `/api/admin/review-summary` | GET | 必須 | 5回/60秒 | AIレビュー分析サマリー（Anthropic、Claude Haiku） |
+| 57 | `/api/admin/review-summary` | GET | 必須 | 5回/60秒 | AIレビュー分析サマリー（Anthropic、Claude の最新 Opus） |
 | 58 | `/api/admin/subscription-plans` | GET/POST | 必須 | 5回/60秒 | サブスクプラン管理 |
 | 59 | `/api/admin/subscription-plans/[id]` | GET/PUT/DELETE | 必須 | 5回/60秒 | プラン詳細 |
 | 60 | `/api/admin/user-packages` | GET/POST | 必須 | 10回/60秒 | ユーザーパッケージ購入管理（付与はその店舗の予約者だけ・一覧の表示名/メールも予約者の分だけ） |
 | 61 | `/api/admin/user-subscriptions` | GET/POST | 必須 | 10回/60秒 | ユーザーサブスク管理（付与はその店舗の予約者だけ・一覧の表示名/メールも予約者の分だけ） |
 | 62 | `/api/booking/[id]/cancel-fee` | GET | 必須 | 10回/60秒 | キャンセル料金計算（facility_cancel_policies適用） |
 | 63 | `/api/booking/[id]/ical` | GET | 必須 | 10回/60秒 | 予約iCal形式エクスポート（.icsダウンロード） |
-| 64 | `/api/chat` | POST | 任意 | 5回/60秒 | AIチャットボット（Anthropic Claude Haiku、ユーザーサポート自動化） |
+| 64 | `/api/chat` | POST | 任意 | 5回/60秒 | AIチャットボット（Anthropic Claude の最新 Opus、ユーザーサポート自動化） |
 | 65 | `/api/cron/flag-reviews` | GET | CRON | - | スパム口コミ自動フラグ（毎時、同一IP/短時間大量投稿検知） |
 | 66 | `/api/cron/webhook-retry` | GET | CRON | - | Webhook失敗リトライ（15分ごと、指数バックオフ3回） |
 | 67 | `/api/cron/onboarding-followup` | GET | CRON | - | 登録3日後フォローメール（オンボーディング未完了施設） |

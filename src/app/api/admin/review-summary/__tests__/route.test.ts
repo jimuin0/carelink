@@ -91,7 +91,7 @@ beforeEach(() => {
   process.env.NEXT_PUBLIC_SUPABASE_URL = 'https://test.supabase.co';
   process.env.SUPABASE_SERVICE_ROLE_KEY = 'test-key';
   process.env.ANTHROPIC_API_KEY = 'test-anthropic-key';
-  getMockCreate().mockResolvedValue({ content: [{ type: 'text', text: 'この施設は素晴らしいです。' }] });
+  getMockCreate().mockResolvedValue({ stop_reason: 'end_turn', content: [{ type: 'text', text: 'この施設は素晴らしいです。' }] });
 });
 
 test('GET: レートリミット → 429', async () => {
@@ -161,10 +161,18 @@ test('B2-12: フラグ付きの口コミを除外し、text 以外の応答は 5
   });
   const chain = reviewsChain(SAMPLE_REVIEWS);
   mockAdminFrom.mockReturnValue(chain);
-  getMockCreate().mockResolvedValue({ content: [{ type: 'tool_use', id: 'x', name: 'y', input: {} }] });
+  getMockCreate().mockResolvedValue({ stop_reason: 'end_turn', content: [{ type: 'tool_use', id: 'x', name: 'y', input: {} }] });
   const res = await GET(makeRequest());
   expect(chain.eq).toHaveBeenCalledWith('is_flagged', false);
   expect(res.status).toBe(500);
+});
+
+test('GET: 推論 low の Opus に依頼し、途中で切れた要約は使わない → 500', async () => {
+  mockAnonFrom.mockReturnValue(profileSingle(true));
+  mockAdminFrom.mockReturnValue(reviewsChain(SAMPLE_REVIEWS));
+  getMockCreate().mockResolvedValue({ stop_reason: 'max_tokens', content: [{ type: 'text', text: 'この施設は' }] });
+  expect((await GET(makeRequest())).status).toBe(500);
+  expect(getMockCreate().mock.calls.at(-1)[0]).toMatchObject({ model: 'claude-opus-5-6', max_tokens: 2048, output_config: { effort: 'low' } });
 });
 
 // 【2026年7月29日】プロンプトインジェクション対策の回帰防止。口コミ本文に含まれる

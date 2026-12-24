@@ -7,7 +7,7 @@
  *   - Rate limiting (5 req/min per IP)
  *   - Messages array validation (role, content length)
  *   - Takes last 10 messages only
- *   - Claude Haiku API integration
+ *   - Claude (newest released Opus) API integration
  *   - Error handling (rate limit, invalid JSON, AI service error)
  */
 
@@ -42,7 +42,7 @@ function setupDefaultMocks(aiSucceeds: boolean = true) {
   mockMessagesCreate = jest.fn();
   if (aiSucceeds) {
     mockMessagesCreate.mockResolvedValue({
-      content: [{ type: 'text', text: 'これは回答です。' }],
+      stop_reason: 'end_turn', content: [{ type: 'text', text: 'これは回答です。' }],
     });
   } else {
     mockMessagesCreate.mockRejectedValue(new Error('API error'));
@@ -76,20 +76,20 @@ describe('POST /api/chat', () => {
     try {
       const started=Date.now();
       (Anthropic as jest.Mock).mockImplementationOnce(()=> {
-        jest.setSystemTime(started+10000);return {messages:{create:mockMessagesCreate}};
+        jest.setSystemTime(started+18000);return {messages:{create:mockMessagesCreate}};
       });
       const response=await POST(makeRequest({messages:[{role:'user',content:'Synthetic'}]}));
       expect(response.status).toBe(503);expect(mockMessagesCreate).not.toHaveBeenCalled();
       expect(checkChatLimit).toHaveBeenCalledTimes(2);expect(jest.getTimerCount()).toBe(0);
     } finally {jest.useRealTimers();}
   });
-  test.each([10000,10001])('provider elapsed %ims cannot become a reply before its timer callback', async elapsed => {
+  test.each([18000,18001])('provider elapsed %ims cannot become a reply before its timer callback', async elapsed => {
     jest.useFakeTimers();
     try {
       const started=Date.now();
       mockMessagesCreate.mockImplementation(async()=> {
         jest.setSystemTime(started+elapsed);
-        return {content:[{type:'text',text:'late synthetic reply'}],usage:{input_tokens:1,output_tokens:1}};
+        return {stop_reason:'end_turn',content:[{type:'text',text:'late synthetic reply'}],usage:{input_tokens:1,output_tokens:1}};
       });
       const response=await POST(makeRequest({messages:[{role:'user',content:'Synthetic'}]}));
       expect(response.status).toBe(503); expect(await response.json()).not.toHaveProperty('reply');
@@ -103,18 +103,39 @@ describe('POST /api/chat', () => {
     jest.useFakeTimers();
     try {
       const started=Date.now();
-      mockMessagesCreate.mockImplementation(async()=> {jest.setSystemTime(started+9999);return {content:[{type:'text',text:'Confirmed'}]};});
+      mockMessagesCreate.mockImplementation(async()=> {jest.setSystemTime(started+17999);return {stop_reason:'end_turn',content:[{type:'text',text:'Confirmed'}]};});
       const response=await POST(makeRequest({messages:[{role:'user',content:'Synthetic'}]}));
       expect(response.status).toBe(200);expect(await response.json()).toEqual({reply:'Confirmed'});
       expect(mockMessagesCreate).toHaveBeenCalledTimes(1);expect(jest.getTimerCount()).toBe(0);
     } finally {jest.useRealTimers();}
+  });
+  test('time spent on earlier checks shortens the provider budget so the page gets an answer before it gives up', async () => {
+    jest.useFakeTimers();
+    try {
+      const started=Date.now();
+      (verifyRecaptcha as jest.Mock).mockImplementation(async()=>{jest.setSystemTime(started+13000);return {success:true,score:0.9};});
+      mockMessagesCreate.mockReturnValue(new Promise(()=>{}));
+      const pending=POST(makeRequest({messages:[{role:'user',content:'Test'}]}));
+      await jest.advanceTimersByTimeAsync(14000);
+      expect((await pending).status).toBe(503);
+      expect(Date.now()-started).toBeLessThanOrEqual(27000);
+    } finally {jest.useRealTimers();}
+  });
+  test.each(['max_tokens','refusal'])('a reply that stopped with %s is not shown', async stop_reason => {
+    mockMessagesCreate.mockResolvedValue({ stop_reason, content: [{ type: 'text', text: '途中' }] });
+    const res = await POST(makeRequest({ messages: [{ role: 'user', content: 'Test' }] }));
+    expect(res.status).toBe(503); expect(await res.json()).not.toHaveProperty('reply');
+  });
+  test('the reply after a leading thinking block is returned', async () => {
+    mockMessagesCreate.mockResolvedValue({ stop_reason: 'end_turn', content: [{ type: 'thinking', thinking: '' }, { type: 'text', text: '答え' }] });
+    expect(await (await POST(makeRequest({ messages: [{ role: 'user', content: 'Test' }] }))).json()).toEqual({ reply: '答え' });
   });
   test('stalled parsed reply is bounded including after HTTP headers; no retry/refund', async () => {
     jest.useFakeTimers();
     try {
       mockMessagesCreate.mockReturnValue(new Promise(()=>{}));
       const pending=POST(makeRequest({messages:[{role:'user',content:'Test'}]}));
-      await jest.advanceTimersByTimeAsync(10000);
+      await jest.advanceTimersByTimeAsync(18000);
       expect((await pending).status).toBe(503);
       expect(mockMessagesCreate).toHaveBeenCalledTimes(1);
       expect(mockMessagesCreate.mock.calls[0][1].signal.aborted).toBe(true);
@@ -164,17 +185,17 @@ describe('POST /api/chat', () => {
     (process.env as Record<string,string|undefined>).NODE_ENV = 'production';
     process.env.RECAPTCHA_SECRET_KEY = 'synthetic-secret'; process.env.NEXT_PUBLIC_RECAPTCHA_SITE_KEY = 'synthetic-site';
     process.env.AI_CHAT_DAILY_REQUEST_LIMIT = '25';
-    mockMessagesCreate.mockResolvedValue({ content: [{ type: 'text', text: 'Confirmed reply' }], usage: { input_tokens: 12, output_tokens: 4 } });
+    mockMessagesCreate.mockResolvedValue({ stop_reason: 'end_turn', content: [{ type: 'text', text: 'Confirmed reply' }], usage: { input_tokens: 12, output_tokens: 4 } });
     const res = await POST(makeRequest({ messages: [{ role: 'user', content: 'private synthetic input' }], recaptcha_token: 'synthetic-token' }));
     expect(res.status).toBe(200); expect(verifyRecaptcha).toHaveBeenCalledWith('synthetic-token', 'chat');
     expect(checkChatLimit).toHaveBeenLastCalledWith('chat-daily:global', 25, 86400000);
-    expect(Anthropic).toHaveBeenCalledWith({ apiKey: 'test-key', timeout: 10000, maxRetries: 0 });
+    expect(Anthropic).toHaveBeenCalledWith({ apiKey: 'test-key', timeout: 18000, maxRetries: 0 });
     expect(mockMessagesCreate).toHaveBeenCalledTimes(1);
     expect(logSpy).toHaveBeenCalledWith('[chat] provider_call', { outcome: 'completed', inputTokens: 12, outputTokens: 4 });
     expect(JSON.stringify(logSpy.mock.calls)).not.toContain('private synthetic input');
   });
   test.each([null, {}, '   ', ''])('unconfirmed reply %j returns503; no auto retry or quota refund', async text => {
-    mockMessagesCreate.mockResolvedValue({ content: [{ type: 'text', text }] });
+    mockMessagesCreate.mockResolvedValue({ stop_reason: 'end_turn', content: [{ type: 'text', text }] });
     const res = await POST(makeRequest({ messages: [{ role: 'user', content: 'Test' }] }));
     expect(res.status).toBe(503); expect(mockMessagesCreate).toHaveBeenCalledTimes(1);
     expect(checkChatLimit).toHaveBeenCalledTimes(2);
@@ -325,22 +346,28 @@ describe('POST /api/chat', () => {
     expect(checkChatLimit).toHaveBeenCalledTimes(1);
   });
 
-  test('calls Claude Haiku model', async () => {
-    await POST(
-      makeRequest({ messages: [{ role: 'user', content: 'Test' }] }) as any
-    );
-
-    const call = mockMessagesCreate.mock.calls[0];
-    expect(call[0].model).toBe('claude-haiku-4-5-20251001');
+  test('末尾の assistant は除いて送る（Opus は 400 にするため）', async () => {
+    await POST(makeRequest({ messages: [{ role: 'user', content: '質問' }, { role: 'assistant', content: '書き出し' }] }) as any);
+    expect(mockMessagesCreate.mock.calls[0][0].messages).toEqual([{ role: 'user', content: '質問' }]);
   });
 
-  test('sets max_tokens to 512', async () => {
+  test('uses the fallback Opus at low effort when the model list cannot be read', async () => {
     await POST(
       makeRequest({ messages: [{ role: 'user', content: 'Test' }] }) as any
     );
 
     const call = mockMessagesCreate.mock.calls[0];
-    expect(call[0].max_tokens).toBe(512);
+    expect(call[0].model).toBe('claude-opus-5-6');
+    expect(call[0].output_config).toEqual({ effort: 'low' });
+  });
+
+  test('max_tokens leaves room for thinking', async () => {
+    await POST(
+      makeRequest({ messages: [{ role: 'user', content: 'Test' }] }) as any
+    );
+
+    const call = mockMessagesCreate.mock.calls[0];
+    expect(call[0].max_tokens).toBe(2048);
   });
 
   test('includes system prompt', async () => {
@@ -483,7 +510,7 @@ describe('POST /api/chat', () => {
   });
 
   test('AI response without confirmed text →503', async () => {
-    mockMessagesCreate.mockResolvedValue({ content: [] });
+    mockMessagesCreate.mockResolvedValue({ stop_reason: 'end_turn', content: [] });
     const res = await POST(
       makeRequest({ messages: [{ role: 'user', content: 'Test' }] }) as any
     );
@@ -493,7 +520,7 @@ describe('POST /api/chat', () => {
 
   test('AI response with non-text content →503', async () => {
     mockMessagesCreate.mockResolvedValue({
-      content: [{ type: 'image' }],
+      stop_reason: 'end_turn', content: [{ type: 'image' }],
     });
 
     const res = await POST(

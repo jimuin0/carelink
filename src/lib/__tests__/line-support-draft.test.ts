@@ -15,8 +15,8 @@ beforeEach(()=>{jest.resetAllMocks();process.env={...env,ANTHROPIC_API_KEY:'synt
 afterEach(()=>{process.env={...env};});
 test('generates a validated draft with bounded history and no tools or customer-send command',async()=>{
  const result=await generateLineSupportDraft(history,facts,conversation);expect(result.state).toBe('ready');
- expect(Anthropic).toHaveBeenCalledWith({apiKey:'synthetic',timeout:10000,maxRetries:0});
- expect(create.mock.calls[0][0]).toMatchObject({model:'synthetic-model',max_tokens:1200});
+ expect(Anthropic).toHaveBeenCalledWith({apiKey:'synthetic',timeout:20000,maxRetries:0});
+ expect(create.mock.calls[0][0]).toMatchObject({model:'synthetic-model',max_tokens:4000});expect(create.mock.calls[0][0].output_config).not.toHaveProperty('effort');
  expect(create.mock.calls[0][0].system).toContain('顧客には送信されません');
 });
 test('drafts use the requested CareLink plain text style even when the model adds pronunciation and emphasis',async()=>{
@@ -353,9 +353,14 @@ test('existing provider aliases are supported without switching providers',async
  process.env.CLAUDE_API_KEY='synthetic-alias';process.env.CLAUDE_MODEL='alias-model';
  expect((await generateLineSupportDraft(history,facts,conversation)).state).toBe('ready');
 });
-test.each(['key','model','quota','provenance'])('missing %s never calls a paid model',async part=>{
+test.each([undefined,' '])('without a pinned model (%j) the newest Opus is used at low effort',async value=>{
+ delete process.env.CLAUDE_MODEL;if(value===undefined)delete process.env.LINE_SUPPORT_CLAUDE_MODEL;else process.env.LINE_SUPPORT_CLAUDE_MODEL=value;
+ (Anthropic as unknown as jest.Mock).mockImplementation(()=>({messages:{create},models:{list:async()=>({data:[{id:'claude-opus-6',created_at:'2027-02-01T00:00:00Z'}]})}}));
+ expect(await generateLineSupportDraft(history,facts,conversation)).toMatchObject({state:'ready',model:'claude-opus-6'});
+ expect(create.mock.calls[0][0]).toMatchObject({model:'claude-opus-6',output_config:{effort:'low'}});
+});
+test.each(['key','quota','provenance'])('missing %s never calls a paid model',async part=>{
  if(part==='key'){delete process.env.ANTHROPIC_API_KEY;delete process.env.CLAUDE_API_KEY;}
- if(part==='model'){delete process.env.LINE_SUPPORT_CLAUDE_MODEL;delete process.env.CLAUDE_MODEL;}
  if(part==='quota')(chatDailyLimit as jest.Mock).mockReturnValue(null);
  expect((await generateLineSupportDraft(history,part==='provenance'?lineSupportKnowledge(null):facts,conversation)).state).toBe('unavailable');
  expect(create).not.toHaveBeenCalled();

@@ -7,6 +7,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import Anthropic from '@anthropic-ai/sdk';
 import { checkRateLimit } from '@/lib/rate-limit';
+import { claudeReplyText, createClaudeMessage } from '@/lib/claude-model';
 import { getClientIp } from '@/lib/client-ip';
 import { checkCsrf } from '@/lib/csrf';
 import { verifyRecaptcha } from '@/lib/recaptcha';
@@ -16,7 +17,7 @@ import { z } from 'zod';
 import { checkChatLimit, chatDailyLimit, CHAT_DAILY_WINDOW_MS } from '@/lib/chat-rate-limit';
 
 // 有料 API を待ち続けない（SDK 既定は 10 分＋自動再試行）。
-const AI_TIMEOUT_MS = 10_000;
+const AI_TIMEOUT_MS = 25_000;
 const client = new Anthropic({ apiKey: process.env.ANTHROPIC_API_KEY, timeout: AI_TIMEOUT_MS, maxRetries: 0 });
 
 const schema = z.object({
@@ -89,14 +90,15 @@ recommended_treatmentsは2〜4件。search_keywordsは施設を探す際に使�
   const userMessage = `<symptoms>${safeSymptoms}</symptoms>${safePrefecture ? `\n<prefecture>${safePrefecture}</prefecture>` : ''}`;
 
   try {
-    const message = await client.messages.create({
-      model: 'claude-haiku-4-5-20251001',
-      max_tokens: 800,
+    const { message } = await createClaudeMessage(client, {
+      // 思考の分を含む上限。
+      max_tokens: 3000,
+      output_config: { effort: 'low' },
       system,
       messages: [{ role: 'user', content: userMessage }],
     });
 
-    const text = message.content[0]?.type === 'text' ? message.content[0].text : '';
+    const text = claudeReplyText(message);
     const jsonMatch = text.match(/\{[\s\S]*\}/);
     if (!jsonMatch) {
       return serverError(
