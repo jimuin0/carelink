@@ -18,3 +18,5 @@
 - E2E と本番ビルドは手元で未実行。PR の CI で確かめる。
 - トークン：2026-12-24 11:53 JST に本人が作り直して保存（updated_at の更新と形だけを確認。値は見ていない）。次の自動更新は 2026-12-30 14:30 JST。
 - 影響の分類：トークン更新の失敗を記録・通知する文言に関わるため、独立検査は必須側（--required）で扱う。
+
+必須の試験：`npx jest --coverage=false src/lib/__tests__/threads.test.ts src/app/api/cron/threads-token-refresh src/app/api/cron/threads-backfill`
