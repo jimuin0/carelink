@@ -7802,6 +7802,15 @@ export type Database = {
       }
       email_address_opted_out: { Args: { p_email: string }; Returns: boolean }
       enablelongtransactions: { Args: never; Returns: string }
+      enqueue_line_support_delivery_notice: {
+        Args: {
+          p_claimed_at?: string
+          p_conversation_id: string
+          p_event_id: string
+          p_reason: string
+        }
+        Returns: boolean
+      }
       enqueue_line_support_operator_notice: {
         Args: {
           p_conversation_id: string
@@ -8110,6 +8119,7 @@ export type Database = {
         Args: { p_keys?: string[]; p_limit: number; p_now: string }
         Returns: { email_sent: boolean; email_until: string | null; key: string; payload: Json; slack_sent: boolean }[]
       }
+      enqueue_stalled_line_support_notices: { Args: { p_now: string }; Returns: number }
       enqueue_operator_reports: {
         Args: { p_kind: string; p_now: string }
         Returns: Json

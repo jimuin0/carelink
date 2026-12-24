@@ -30,7 +30,7 @@ export async function POST(request:Request){
       if(current?.operator_notice)await deliverLineSupportOperatorNotice(id);
       return reply(Boolean(current&&(current.delivery_id||current.state==='pending'||current.state==='processing')));
     }
-    // The operator is invalid: the draft is saved and the notice is already durable.
+    // The draft did not reach the operator's LINE: it is saved and the notice is already durable.
     // A failed notice is retried by the scheduled outbox run, never by this queue job.
     if(status.operator_notice)await deliverLineSupportOperatorNotice(id);
     return reply(false);

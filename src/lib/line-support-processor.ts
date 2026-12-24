@@ -6,7 +6,7 @@ import { lineSupportKnowledge,publicLineSupportAnswer } from './line-support-kno
 import { generateLineSupportDraft, supportHistorySchema } from './line-support-draft';
 import { dispatchLineSupportDelivery } from './line-support-delivery';
 import { postToSlack } from './slack';
-import { deliverLineSupportOperatorNotice } from './line-support-operator-notice';
+import { deliverLineSupportOperatorNotice,settleLineSupportFallbackNotice } from './line-support-operator-notice';
 
 export async function processLineSupportEvent(eventId: string): Promise<void> {
   if(process.env.LINE_SUPPORT_ENABLED!=='true')return;
@@ -49,6 +49,8 @@ export async function processLineSupportEvent(eventId: string): Promise<void> {
       if (done.status === 'completed') {
         const posted = await postToSlack({ text: notice, unfurl_links: false });
         if (!posted.ok) console.warn('[line-support-fallback]', posted.error);
+        // The same transaction already queued a durable notice; keep it only when this post did not arrive.
+        await settleLineSupportFallbackNotice(event.event_id, posted.ok);
       }
       return;
     }

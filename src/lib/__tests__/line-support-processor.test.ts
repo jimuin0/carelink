@@ -2,10 +2,10 @@
 jest.mock('../line-support-store',()=>({lineSupportRpc:jest.fn(),supportLeaseSchema:{},supportOperationSchema:{},supportJobSchema:{}}));
 jest.mock('../line-support-draft',()=>({generateLineSupportDraft:jest.fn(),supportHistorySchema:{}}));
 jest.mock('../line-support-delivery',()=>({dispatchLineSupportDelivery:jest.fn()}));
-jest.mock('../line-support-operator-notice',()=>({deliverLineSupportOperatorNotice:jest.fn()}));
+jest.mock('../line-support-operator-notice',()=>({deliverLineSupportOperatorNotice:jest.fn(),settleLineSupportFallbackNotice:jest.fn()}));
 jest.mock('../slack',()=>({postToSlack:jest.fn().mockResolvedValue({ok:true})}));
 import { postToSlack } from '../slack';
-import { deliverLineSupportOperatorNotice } from '../line-support-operator-notice';
+import { deliverLineSupportOperatorNotice,settleLineSupportFallbackNotice } from '../line-support-operator-notice';
 import { lineSupportRpc } from '../line-support-store';
 import { generateLineSupportDraft } from '../line-support-draft';
 import { dispatchLineSupportDelivery } from '../line-support-delivery';
@@ -46,20 +46,21 @@ test('provider failure finishes the event once and notifies Slack with fixed tex
  expect(rpc.mock.calls.some(c=>c[0]==='prepare_line_support_delivery')).toBe(false);
  expect(postToSlack).toHaveBeenCalledWith({text:formatLineSupportFallbackNotice(lease.event.conversation_id),unfurl_links:false});
  expect(JSON.stringify((postToSlack as jest.Mock).mock.calls)).not.toContain('怒っています');
+ expect(settleLineSupportFallbackNotice).toHaveBeenCalledWith('event',true);
  expect(dispatchLineSupportDelivery).not.toHaveBeenCalled();
 });
 test('a stale fallback does not notify Slack twice',async()=>{
  rpc.mockResolvedValueOnce({...lease,mode:'human'}).mockResolvedValueOnce([]).mockResolvedValueOnce({status:'stale'});
  (generateLineSupportDraft as jest.Mock).mockResolvedValueOnce({state:'unavailable'});
  (postToSlack as jest.Mock).mockClear();
- await processLineSupportEvent('event');expect(postToSlack).not.toHaveBeenCalled();expect(dispatchLineSupportDelivery).not.toHaveBeenCalled();
+ await processLineSupportEvent('event');expect(postToSlack).not.toHaveBeenCalled();expect(settleLineSupportFallbackNotice).not.toHaveBeenCalled();expect(dispatchLineSupportDelivery).not.toHaveBeenCalled();
 });
 test('a failed Slack post logs only the fixed error code',async()=>{
  rpc.mockResolvedValueOnce({...lease,mode:'human'}).mockResolvedValueOnce([]).mockResolvedValueOnce({status:'completed'});
  (generateLineSupportDraft as jest.Mock).mockResolvedValueOnce({state:'unavailable'});
  (postToSlack as jest.Mock).mockResolvedValueOnce({ok:false,error:'not_in_channel'});
  const spy=jest.spyOn(console,'warn').mockImplementation(()=>{});
- try{await processLineSupportEvent('event');expect(spy).toHaveBeenCalledWith('[line-support-fallback]','not_in_channel');}finally{spy.mockRestore();}
+ try{await processLineSupportEvent('event');expect(spy).toHaveBeenCalledWith('[line-support-fallback]','not_in_channel');expect(settleLineSupportFallbackNotice).toHaveBeenCalledWith('event',false);}finally{spy.mockRestore();}
 });
 test('superseded preparation never dispatches',async()=>{rpc.mockResolvedValueOnce(lease).mockResolvedValueOnce({status:'stale'});await processLineSupportEvent('event');expect(dispatchLineSupportDelivery).not.toHaveBeenCalled();});
 test.each(['unfollow','unsend','follow'])('defensive %s lease cannot send',async message_type=>{rpc.mockResolvedValueOnce({...lease,event:{...lease.event,message_type}});await processLineSupportEvent('event');expect(rpc).toHaveBeenCalledTimes(1);});

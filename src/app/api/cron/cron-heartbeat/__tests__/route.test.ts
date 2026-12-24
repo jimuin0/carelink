@@ -35,6 +35,7 @@ jest.mock('@/lib/operator-notice-outbox', () => ({
   enqueueOperatorReports: jest.fn(async () => ({ submitted: 0, listingReport: 0, moderationReport: 0 })),
   isOperatorMorningReportDue: jest.requireActual('@/lib/operator-notice-outbox').isOperatorMorningReportDue,
 }));
+jest.mock('@/lib/line-support-operator-notice', () => ({ enqueueStalledLineSupportNotices: jest.fn(async () => 0) }));
 jest.mock('@/lib/inquiry-backlog', () => ({
   ...jest.requireActual('@/lib/inquiry-backlog'),
   reportInquiryBacklog: jest.fn(),
@@ -153,7 +154,7 @@ test('実行履歴なしのみでも警告・応答・監査ログへ残す', as
     route: '/api/cron/cron-heartbeat', extra: { stale_jobs: [], missing_jobs: ['booking-reminder'] },
   });
   expect(logCronRun).toHaveBeenCalledWith('cron-heartbeat', 'success', expect.any(Date), {
-    processed: 1, meta: { stale: [], missing: ['booking-reminder'], queryErrors: [], inquiryBacklog: 'skipped', operatorReports: { submitted: 0, listingReport: 0, moderationReport: 0 }, operatorListingReports: { submitted: 0, listingReport: 0, moderationReport: 0 }, operatorModerationReports: { submitted: 0, listingReport: 0, moderationReport: 0 }, operatorNotices: { sent: 0, failed: 0 } },
+    processed: 1, meta: { stale: [], missing: ['booking-reminder'], queryErrors: [], inquiryBacklog: 'skipped', lineSupportStalled: 0, operatorReports: { submitted: 0, listingReport: 0, moderationReport: 0 }, operatorListingReports: { submitted: 0, listingReport: 0, moderationReport: 0 }, operatorModerationReports: { submitted: 0, listingReport: 0, moderationReport: 0 }, operatorNotices: { sent: 0, failed: 0 } },
   });
 });
 
@@ -263,6 +264,35 @@ describe('運営に知らせる出来事（書類の提出は毎回、確認待�
         meta: expect.objectContaining({ operatorReports: vals[0], operatorListingReports: vals[1], operatorModerationReports: vals[2] }) }));
     enqueueOperatorReports.mockReset();
     enqueueOperatorReports.mockResolvedValue({ submitted: 0, listingReport: 0, moderationReport: 0 });
+  });
+});
+
+describe('途中で止まっているLINE相談', () => {
+  const { enqueueStalledLineSupportNotices } = jest.requireMock('@/lib/line-support-operator-notice') as { enqueueStalledLineSupportNotices: jest.Mock };
+  const outbox = jest.requireMock('@/lib/operator-notice-outbox') as { deliverOperatorNotices: jest.Mock };
+  beforeEach(() => {
+    (getStaleCronJobs as jest.Mock).mockResolvedValue({ stale: [], queryErrors: [] });
+    jest.setSystemTime(new Date('2026-11-25T22:07:00Z'));
+    outbox.deliverOperatorNotices.mockClear();
+  });
+
+  test('毎回、送信の前に積み、件数を meta に残す', async () => {
+    enqueueStalledLineSupportNotices.mockClear();
+    enqueueStalledLineSupportNotices.mockImplementationOnce(async () => { expect(outbox.deliverOperatorNotices).not.toHaveBeenCalled(); return 2; });
+    await GET(makeRequest());
+    expect(enqueueStalledLineSupportNotices).toHaveBeenCalledWith({ db: true }, new Date('2026-11-25T22:07:00Z'), expect.any(Number));
+    expect(outbox.deliverOperatorNotices).toHaveBeenCalledTimes(1);
+    expect(logCronRun).toHaveBeenLastCalledWith('cron-heartbeat', 'success', expect.any(Date),
+      expect.objectContaining({ meta: expect.objectContaining({ lineSupportStalled: 2 }) }));
+  });
+
+  test('確認できなければ、ほかの通知は送ったうえで run を error で記録する', async () => {
+    enqueueStalledLineSupportNotices.mockRejectedValueOnce(new Error('db down'));
+    const res = await GET(makeRequest());
+    expect(res.status).toBe(200);
+    expect(outbox.deliverOperatorNotices).toHaveBeenCalledTimes(1);
+    expect(logCronRun).toHaveBeenLastCalledWith('cron-heartbeat', 'error', expect.any(Date),
+      expect.objectContaining({ error_msg: '途中で止まっているLINE相談を確認できませんでした', meta: expect.objectContaining({ lineSupportStalled: 'failed' }) }));
   });
 });
 
