@@ -22,4 +22,4 @@
 必須の試験：`npx jest --coverage=false src/lib/__tests__/threads.test.ts src/app/api/cron/threads-token-refresh src/app/api/cron/threads-backfill`
 
 - 再検証（2026-12-24、c52966ef・比較元 origin/main 807906ba）：全件試験 929組・20,103件合格、Branches 100%、tsc・lint・lint:debt 合格。
-- 独立検査：未実行（保留）。
+- 独立検査は本人明示により未実施（J-REVIEW）。指示日 2026-12-24、神原本人が会話で、この直しに限る選択肢として示した「検査を省略して今日」を選んだ。合格・対象外ではない。省略前は1日20回の上限により保留（判定・指摘は無し）。照合値は PR 本文に書く。
