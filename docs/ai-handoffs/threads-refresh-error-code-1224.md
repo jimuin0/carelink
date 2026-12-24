@@ -20,3 +20,6 @@
 - 影響の分類：トークン更新の失敗を記録・通知する文言に関わるため、独立検査は必須側（--required）で扱う。
 
 必須の試験：`npx jest --coverage=false src/lib/__tests__/threads.test.ts src/app/api/cron/threads-token-refresh src/app/api/cron/threads-backfill`
+
+- 再検証（2026-12-24、c52966ef・比較元 origin/main 807906ba）：全件試験 929組・20,103件合格、Branches 100%、tsc・lint・lint:debt 合格。
+- 独立検査：未実行（保留）。
