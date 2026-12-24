@@ -2,7 +2,7 @@
 //   node scripts/ci-vm.mjs check   設定と、起動中なら実際の隔離状態を照合する（変更しない）
 //   node scripts/ci-vm.mjs start   Mac のフォルダ・SSH エージェント・ポートを渡さずに起動して照合する
 //   node scripts/ci-vm.mjs stop    試験が残っていないときだけ停止する
-//   node scripts/ci-vm.mjs create  VM が無いときだけ新設し、固定した digest のイメージを入れる
+//   node scripts/ci-vm.mjs create  VM が無いときだけ新設し、固定した digest のイメージを入れる（途中で止まったときは続きから）
 // 条件を確かめられないときは終了コード 75（保留）。VM・台帳・他の VM は削除しない。
 // 試験そのものは共通の `~/.agents/bin/db-test --carelink-vm` だけが起動する。手順は docs/ci-vm.md。
 import { execFileSync } from 'node:child_process';
@@ -125,17 +125,30 @@ function start() {
 }
 
 function create() {
-  if (listed() || existsSync(join(homedir(), '.colima', lock.profile))) throw new Held('同じ名前のVMが既にあります。重複して作りません');
-  if (otherFullCheckRunning()) throw new Held('他案件の全体検査が動いています。終わってから始めてください');
-  boot();
-  hold(configProblems(listed(), lock, homedir()));
-  for (const [tag, source] of Object.entries(lock.images)) {
-    execFileSync('docker', ['--host', `unix://${socket}`, 'pull', '--platform', 'linux/arm64', source], { env, stdio: 'inherit', timeout: 1800000 });
-    docker('tag', source, tag);
+  const vm = listed();
+  if (!vm && existsSync(join(homedir(), '.colima', lock.profile))) throw new Held('設定を読めないVMの置き場が残っています。確認してから作ってください');
+  if (vm) {
+    // 前回の新設が途中で止まったときだけ続きを行う。動いているVMには触らない。
+    if (vm.status !== 'Stopped') throw new Held('同じ名前のVMが動いています。重複して作りません');
+    hold(configProblems(vm, lock, homedir()));
   }
-  // 新しいVMの識別情報は必ず変わる。共通 db-test と lock の固定値を更新するまで試験は始まらない。
-  console.log(`新しい識別情報: ${docker('info', '--format', '{{.Name}} {{.ID}}')}`);
-  hold(runtimeProblems({ ...facts(), identity: lock.identity }, lock));
+  if (otherFullCheckRunning()) throw new Held('他案件の全体検査が動いています。終わってから始めてください');
+  // 途中で外れたら、作りかけのVMを動かしたままにしない。止めておけば、もう一度 create で続きから進む。
+  try {
+    boot();
+    hold(configProblems(listed(), lock, homedir()));
+    if (vm && docker('info', '--format', '{{.Name}} {{.ID}}') === lock.identity) throw new Held('登録済みのVMが既にあります。start を使ってください');
+    const present = facts().images;
+    for (const [tag, source] of Object.entries(lock.images)) {
+      if (present[tag] === source.split('@')[1]) continue;
+      if (otherFullCheckRunning()) throw new Held('他案件の全体検査が始まりました。終わってから create で続きを行ってください');
+      execFileSync('docker', ['--host', `unix://${socket}`, 'pull', '--platform', 'linux/arm64', source], { env, stdio: 'inherit', timeout: 1800000 });
+      docker('tag', source, tag);
+    }
+    // 新しいVMの識別情報は必ず変わる。共通 db-test と lock の固定値を更新するまで試験は始まらない。
+    console.log(`新しい識別情報: ${docker('info', '--format', '{{.Name}} {{.ID}}')}`);
+    hold(runtimeProblems({ ...facts(), identity: lock.identity }, lock));
+  } catch (error) { if (listed()?.status === 'Running') halt(); throw error; }
 }
 
 function main() {

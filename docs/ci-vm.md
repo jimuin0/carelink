@@ -43,10 +43,10 @@ node scripts/ci-vm.mjs stop
 
 ## 作り直すとき
 
-既存の VM の削除は自動化していない（本人の確認が要る）。VM が無い状態で次を行う。
+既存の VM の削除は自動化していない（本人の確認が要る。削除は `colima delete --profile carelink-ci-1216 --data --force`）。VM が無い状態で次を行う。
 
-1. `node scripts/ci-vm.mjs create`：同じ条件で新設し、固定した digest のイメージを入れて照合する。
-2. 表示された新しい識別情報を `ci-vm.lock.json` の `identity` に入れ、統括担当に共通 `db-test` 側の期待値の更新を依頼する。両方がそろうまで試験は始まらない。
+1. `node scripts/ci-vm.mjs create`：同じ条件で新設し、固定した digest のイメージを入れて照合する。他案件の全体検査が始まるなどで途中で止まったときは、VM を停止した状態で残すので、もう一度 `create` を実行すると続きから進む。
+2. 表示された新しい識別情報を `ci-vm.lock.json` の `identity` に入れ、統括担当に共通 `db-test` 側の期待値の更新を依頼する。`db-test` を変えると、その照合値を固定している ai-hooks の `bin/mac-ci-1215.json` と `bin/db-test-routes` も同じ変更でそろえる必要がある（そろえないと、他案件の試験の入口が止まる）。両方がそろうまで試験は始まらない。
 3. `check` → `stack-check` → `stack-contract` → `stack-e2e` の順に合格を確かめ、作り直し前と同じ件数・除外理由であることを照合する。
 
 ## 対象コミットを変えるとき
