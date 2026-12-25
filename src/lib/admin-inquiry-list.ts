@@ -23,6 +23,7 @@ export async function readAdminInquiryList(db: ReturnType<typeof createServiceRo
       .order('id', { ascending: false });
     if (input.status !== 'all') query = query.eq('ticket_status', input.status);
     if (input.cursor) query = query.or(inquiryCursorFilter(input.cursor));
+    if (input.id) query = query.eq('id', input.id);
 
     const result = await query.limit(51);
     if (result.error !== null) return { state: 'unavailable' as const, reason: 'database_error' as const };

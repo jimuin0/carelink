@@ -14,8 +14,9 @@ import { createHmac } from 'crypto';
 const mockRunAfterResponse = jest.fn((t: () => PromiseLike<unknown>) => Promise.resolve(t()).then(() => undefined));
 jest.mock('@/lib/after-response', () => ({ runAfterResponse: (t: () => PromiseLike<unknown>) => mockRunAfterResponse(t) }));
 const mockResolve = jest.fn();
-jest.mock('@/lib/inquiry-slack-actions', () => ({ INQUIRY_RESOLVE_ACTION_ID: 'inquiry_resolve', resolveInquiryFromSlack: (...a: unknown[]) => mockResolve(...a) }));
+jest.mock('@/lib/inquiry-slack-actions', () => ({ INQUIRY_RESOLVE_ACTION_ID: 'inquiry_resolve', resolveInquiryFromSlack: (...a: unknown[]) => mockResolve(...a), notifyResolveFailure: (...a: unknown[]) => mockFailure(...a) }));
 jest.mock('@/lib/supabase-server', () => ({ createServiceRoleClient: () => 'service-db' }));
+const mockFailure = jest.fn(async () => undefined);
 const mockAlertCaught = jest.fn();
 jest.mock('@/lib/alert', () => ({ alertCaughtError: (...a: unknown[]) => mockAlertCaught(...a) }));
 import { POST } from '../route';
@@ -162,5 +163,7 @@ describe('POST /api/slack/interactions', () => {
     expect(res.status).toBe(200);
     await new Promise((r) => setTimeout(r, 0));
     expect(mockAlertCaught).toHaveBeenCalledWith('slack-action:inquiry_resolve', expect.any(Error), '/api/slack/interactions');
+    // 処理を始める前の失敗でも、押した本人に失敗を返す（Codex 指摘 SLACK-14）
+    expect(mockFailure).toHaveBeenCalledWith(expect.objectContaining({ actions: body.actions }));
   });
 });

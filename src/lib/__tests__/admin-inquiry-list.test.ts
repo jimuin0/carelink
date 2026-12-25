@@ -72,6 +72,13 @@ test('all-status first page skips filters and returns no cursor for a short page
   expect(query.or).not.toHaveBeenCalled();
 });
 
+test('an inquiry id narrows the list to that one inquiry', async () => {
+  const { db, query } = dbWith([row()]);
+  const result = await readAdminInquiryList(db, { status: 'all', cursor: null, id });
+  expect(result).toEqual({ state: 'confirmed', contacts: [row()], nextCursor: null });
+  expect(query.eq).toHaveBeenCalledWith('id', id);
+});
+
 test('invalid input, database error, malformed row, null data, and thrown dependency fail closed', async () => {
   const invalid = await readAdminInquiryList(dbWith([]).db, { status: 'deleted' });
   expect(invalid).toEqual({ state: 'invalid' });

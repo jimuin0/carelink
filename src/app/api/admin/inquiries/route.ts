@@ -6,12 +6,12 @@ import { readAdminInquiryList } from '@/lib/admin-inquiry-list';
 
 export const dynamic = 'force-dynamic';
 const headers = { 'Cache-Control': 'no-store' };
-const allowedQueryKeys = new Set(['status', 'cursor']);
+const allowedQueryKeys = new Set(['status', 'cursor', 'id']);
 
 function parseRequest(request: Request) {
   const params = new URL(request.url).searchParams;
   if ([...params.keys()].some((key) => !allowedQueryKeys.has(key))) return null;
-  if (params.getAll('status').length > 1 || params.getAll('cursor').length > 1) return null;
+  if (params.getAll('status').length > 1 || params.getAll('cursor').length > 1 || params.getAll('id').length > 1) return null;
 
   const rawCursor = params.get('cursor');
   let cursor: unknown = null;
@@ -25,6 +25,7 @@ function parseRequest(request: Request) {
   const input = inquiryListInput.safeParse({
     status: params.get('status') ?? undefined,
     cursor,
+    id: params.get('id') ?? undefined,
   });
   return input.success ? input.data : null;
 }
