@@ -11,8 +11,43 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  # 同じ中身への全部の検査を1回にする。PR で合格した中身と取り込み後の中身（tree）が
+  # 同じと確かめられた push だけ、Lint・Unit・E2E を省く。判定の条件は scripts/ci-reuse-pr-result.mjs。
+  # 中身が違う・直接の push・確かめられない・この job の失敗では、従来どおり全部流す。
+  # Security Audit（秘密情報の検査と、日によって結果が変わる npm audit）と
+  # Contract Tests（外部の環境も読む）は、中身が同じでも毎回流す。
+  reuse:
+    name: Reuse the PR result
+    if: github.event_name == 'push'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    # 判定できないこと自体は不合格ではない。全部流して、合否は各検査で決める。
+    continue-on-error: true
+    permissions:
+      contents: read
+      actions: read
+      pull-requests: read
+    outputs:
+      reuse: ${{ steps.decide.outputs.reuse }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - id: decide
+        run: node scripts/ci-reuse-pr-result.mjs
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REUSE_WORKFLOW: ci.yml
+          REUSE_JOBS: |
+            Lint & Type Check
+            Unit Tests + Coverage
+            E2E Tests (Playwright)
+
   lint-typecheck:
     name: Lint & Type Check
+    needs: [reuse]
+    if: ${{ !cancelled() && needs.reuse.outputs.reuse != 'true' }}
     runs-on: ubuntu-latest
     # 🔴 上限を明示する。GitHub の既定は 6 時間で、外部ダウンロードが停滞すると
     #   1 件のジョブがランナーを 6 時間占有する（2026年8月19日に E2E の
@@ -34,6 +69,9 @@ jobs:
       # CLAUDE.md「Vercelの固定Node.jsランタイム」が確認手段として挙げているが、CI で走っていなかった。
       - name: Runtime public-config base helper contract
         run: node --test scripts/build-runtime-config-base.test.mjs
+      # 試験環境の隔離（専用VMの設定、E2E コンテナ、接続先 Docker）の拒否条件。
+      - name: Test environment isolation contract
+        run: node --test scripts/ci-vm.test.mjs scripts/ci-isolation.test.mjs scripts/local-docker-host.test.mjs
       - name: Verify admin schedule export against cron registry
         run: |
           node --test scripts/export-admin-schedules.test.mjs
@@ -51,6 +89,8 @@ jobs:
 
   unit-test:
     name: Unit Tests + Coverage
+    needs: [reuse]
+    if: ${{ !cancelled() && needs.reuse.outputs.reuse != 'true' }}
     runs-on: ubuntu-latest
     # 🔴 上限を明示する。GitHub の既定は 6 時間で、外部ダウンロードが停滞すると
     #   1 件のジョブがランナーを 6 時間占有する（2026年8月19日に E2E の
@@ -120,9 +160,10 @@ jobs:
     # independent fresh-apply/Storage gate from producing its evidence. In
     # particular, a new migration awaiting production introspection may fail
     # the committed-type gate; local artifacts are not production evidence.
-    needs: [lint-typecheck]
+    needs: [reuse, lint-typecheck]
+    if: ${{ !cancelled() && needs.lint-typecheck.result == 'success' && needs.reuse.outputs.reuse != 'true' }}
     # PR でも e2e を必須化する（push-main 限定だと e2e 退行のまま PR マージ可能になる盲点）。
-    # workflow は push-main と PR-to-main でのみ起動するため、if を外せば両方で走る。
+    # workflow は push-main と PR-to-main でのみ起動し、main では PR で同じ中身が合格済みのときだけ省く。
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -260,22 +301,15 @@ jobs:
       - name: Production Build and HTTPS E2E Tests
         # Browser and server use the same TLS local Supabase origin. In-memory
         # private keys; public CA only for Node trust; no TLS bypass flags.
-        # 公式イメージ内で実行する。--network host でランナー上のローカル Supabase
-        # (127.0.0.1:54321) に届き、作業フォルダと RUNNER_TEMP は同じパスで共有する。
         # ランナーと同じ uid/gid で動かし、生成物（.next・playwright-report）の所有者を揃える。
         run: |
-          # 一部の E2E は `docker exec supabase_db_carelink psql` で使い捨て DB を直接確かめる。
-          # ランナーの docker CLI とソケットを渡し、ソケットのグループに加える。
-          docker run --rm --network host --ipc host \
+          node scripts/ci-isolation.mjs run --rm --network none --ipc private --shm-size=1g \
             --user "$(id -u):$(id -g)" \
-            --group-add "$(stat -c %g /var/run/docker.sock)" \
-            -v /var/run/docker.sock:/var/run/docker.sock \
-            -v "$(command -v docker):/usr/local/bin/docker:ro" \
             -e HOME=/tmp \
-            -e CI -e GITHUB_ACTIONS -e RUNNER_TEMP \
+            -e CI -e GITHUB_ACTIONS -e RUNNER_ENVIRONMENT -e RUNNER_TEMP=/tmp \
             -e SALON_REGISTRATION_V2_ENABLED -e SKIP_ENV_VALIDATION -e PLAYWRIGHT_BASE_URL \
             -e NEXT_PUBLIC_SUPABASE_URL -e NEXT_PUBLIC_SUPABASE_ANON_KEY -e SUPABASE_SERVICE_ROLE_KEY \
-            -v "$GITHUB_WORKSPACE:$GITHUB_WORKSPACE" -v "$RUNNER_TEMP:$RUNNER_TEMP" \
+            -v "$GITHUB_WORKSPACE:$GITHUB_WORKSPACE" \
             -w "$GITHUB_WORKSPACE" \
             "$PLAYWRIGHT_IMAGE" \
             node scripts/run-ci-e2e.mjs
@@ -355,7 +389,8 @@ jobs:
     #   上限があれば早く赤くなり、再実行が数分で済む。
     timeout-minutes: 30
     needs: [unit-test]
-    if: github.event_name == 'pull_request'
+    # PR では reuse が飛ばされ、その先の job も既定の条件では飛ばされるため、unit-test の合格を直接見る。
+    if: ${{ !cancelled() && github.event_name == 'pull_request' && needs.unit-test.result == 'success' }}
     # PR へのカバレッジコメント投稿には issues/pull_requests への write が必須。
     # 未指定だと GITHUB_TOKEN は read-only で 403 "Resource not accessible by integration"。
     # job-level permissions は未指定スコープを none にするため checkout 用の contents:read も明示。

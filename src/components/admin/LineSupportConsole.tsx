@@ -68,14 +68,20 @@ export default function LineSupportConsole({initialConversationId}:{initialConve
     finally{setBusy(false);}
   }
   const disabled=busy||loadFailed;
+  const revoked=Boolean(list?.settings.recipient_verified&&list.settings.operator_active===false);
+  const unbound=Boolean(list&&!list.settings.recipient_verified&&list.settings.rollout==='live');
   return <div className="space-y-6">
     <h1 className="text-2xl font-bold">LINEの相談</h1>
     <p>返信案はお客様には送信しません。最新の追記を確認し、公式LINEのチャットから手動で返信してください。</p>
     <p>本人LINEへの文案通知は公式LINEの配信枠を使用します。枠が不足した場合は送信せず保存します。通常の自動案内には、配信枠を使わない応答を使用します。</p>
+    {(revoked||unbound)&&<div role="alert" className="space-y-1 rounded border border-red-600 p-4">
+      <p className="font-bold">{revoked?'LINE相談の担当者に運営の権限がありません。':'LINE相談の担当者が連携されていません。'}返信案は本人LINEへ届きません。</p>
+      <p>返信案はこの画面に保存しています。通知を受け取る方が運営アカウントでログインし、下の「返信案の通知先」で連携し直してください。</p>
+    </div>}
     {notice&&<p role="status" className="rounded border p-3">{notice}</p>}
     <section className="space-y-3 rounded border p-4" aria-labelledby="line-recipient-heading">
       <h2 id="line-recipient-heading" className="text-lg font-bold">返信案の通知先</h2>
-      <p>{list?.settings.recipient_verified?'本人LINEの通知先を確認済み':'通知先は未確認です。返信案は相談一覧に保存されます。'}</p>
+      <p>{revoked?'通知先は登録されていますが、担当者に運営の権限がないため通知できません。':list?.settings.recipient_verified?'本人LINEの通知先を確認済み':'通知先は未確認です。返信案は相談一覧に保存されます。'}</p>
       <p>通知先を解除すると確認モードに戻り、自動案内も停止します。</p>
       <div className="flex flex-wrap gap-3">
         <button type="button" className="btn-secondary" disabled={disabled} onClick={()=>void command({action:'pair_start'})}>連携用の文を発行</button>
@@ -86,11 +92,11 @@ export default function LineSupportConsole({initialConversationId}:{initialConve
     </section>
     <section className="space-y-3 rounded border p-4" aria-labelledby="line-mode-heading">
       <h2 id="line-mode-heading" className="text-lg font-bold">応答の状態</h2>
-      <p>{list?.settings.rollout==='live'?'自動案内と返信案の通知を有効にしています。':list?.settings.rollout==='off'?'受信を停止しています。':'確認モードです。受信と返信案を保存し、LINEへの送信は行いません。'}</p>
+      <p>{list?.settings.rollout==='live'?(revoked||unbound?'自動案内を有効にしています。返信案の本人LINEへの通知は止まっています。':'自動案内と返信案の通知を有効にしています。'):list?.settings.rollout==='off'?'受信を停止しています。':'確認モードです。受信と返信案を保存し、LINEへの送信は行いません。'}</p>
       {list&&!list.readiness.configured&&<p>開始に必要な設定が不足しています。自動案内と通知は有効にできません。{list.readiness.missing.map(code=>({enabled:'受信機能',line:'公式LINEとの接続',drafts:'返信案の作成',quota:'返信案の利用上限',processing:'受信後の処理',version:'稼働バージョン'}[code])).join('・')}の設定をご確認ください。</p>}
       <div className="flex flex-wrap gap-3">
         <button type="button" className="btn-secondary" disabled={disabled} onClick={()=>void command({action:'rollout',mode:'observe'})}>確認モードにする</button>
-        <button type="button" className="btn-primary" disabled={disabled||!list?.settings.recipient_verified||!list?.readiness.configured} onClick={()=>void command({action:'rollout',mode:'live'})}>自動案内と通知を有効にする</button>
+        <button type="button" className="btn-primary" disabled={disabled||revoked||!list?.settings.recipient_verified||!list?.readiness.configured} onClick={()=>void command({action:'rollout',mode:'live'})}>自動案内と通知を有効にする</button>
         <button type="button" className="btn-secondary" disabled={busy} onClick={()=>void (async()=>{await load(null);if(selection)await load(selection);})()}>一覧を更新</button>
         <button type="button" className="btn-secondary" disabled={disabled} onClick={()=>void command({action:'recover'})}>未処理の相談を再確認</button>
       </div>
@@ -101,13 +107,14 @@ export default function LineSupportConsole({initialConversationId}:{initialConve
         <ul className="space-y-2">{list?.conversations.map(item=><li key={item.id}><button type="button" disabled={busy} className="w-full rounded border p-3 text-left" onClick={()=>{setSelection(item.id);setDetail(null);void load(item.id);}}>
           <span className="font-medium">相談 {item.id.slice(0,8)}</span> · {modeLabels[item.mode]} · {new Date(item.updated_at).toLocaleString('ja-JP',{timeZone:'Asia/Tokyo'})}
           {item.blocked&&<span> · LINEブロック済み</span>}
+          {item.operator_notice&&<span className="font-bold"> · 本人LINEへの通知を要確認</span>}
         </button></li>)}</ul>
       </section>
       <section aria-labelledby="line-detail-heading"><h2 id="line-detail-heading" className="mb-3 text-lg font-bold">相談内容と返信案</h2>
         {detail?<div className="space-y-4">
           <p>{modeLabels[detail.conversation.mode]} · 更新番号 {detail.conversation.revision}</p>
           <div className="flex flex-wrap gap-2">{(['human','closed','automatic'] as const).map(mode=><button key={mode} type="button" className="btn-secondary" disabled={disabled} onClick={()=>void command({action:'mode',conversationId:detail.conversation.id,revision:detail.conversation.revision,mode})}>{mode==='human'?'手動対応にする':mode==='closed'?'対応済みにする':'自動案内へ戻す'}</button>)}</div>
-          <ol className="space-y-3">{detail.events.map(event=><li className="rounded border p-3" key={event.event_id}><p className="text-sm">{event.message_type} · {new Date(event.occurred_at).toLocaleString('ja-JP',{timeZone:'Asia/Tokyo'})}</p><p className="whitespace-pre-wrap">{event.body}</p></li>)}</ol>
+          <ol className="space-y-3">{detail.events.map(event=><li className="rounded border p-3" key={event.event_id}><p className="text-sm">{event.message_type} · {new Date(event.occurred_at).toLocaleString('ja-JP',{timeZone:'Asia/Tokyo'})}</p><p className="whitespace-pre-wrap">{event.body}</p>{event.operator_notice&&<p className="text-sm font-bold">本人LINEへ届いていない可能性があるため、運営のSlackとメールへ知らせる対象にしました。下の返信案と公式LINEの履歴を確認してください。</p>}</li>)}</ol>
           {detail.drafts.map(draft=><article className="rounded border p-3" key={draft.id}><h3 className="font-bold">返信案（手動送信用）{draft.conversation_revision!==detail.conversation.revision?' · 古い案です':''}{draft.knowledge_revision!==detail.currentKnowledgeRevision?' · 公開情報の更新前の案です':''}</h3><p className="whitespace-pre-wrap">{draft.body}</p></article>)}
           {detail.deliveries.map(item=><article key={item.id}><p>{item.kind==='operator_draft'?'本人LINEへの通知':'お客様への自動案内'}：{stateLabels[item.state]||'状況を確認してください'}</p>{item.preview&&<p className="whitespace-pre-wrap rounded border p-3">{item.preview}</p>}</article>)}
         </div>:<p>相談を選ぶと内容を確認できます。</p>}

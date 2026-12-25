@@ -10,6 +10,7 @@ import { pushAdminHeartbeat, type HeartbeatStatus } from './admin-heartbeat';
 import { runAfterResponse } from './after-response';
 import { toJsonValue } from '@/lib/json-value';
 import { summarizeDependencyError } from '@/lib/err';
+import { withDeadline } from '@/lib/deadline';
 
 export interface CronResult {
   processed?: number;
@@ -32,6 +33,19 @@ export async function logCronRun(
   // Cloudflare のHTMLエラー本文などを cron_logs や Slack へ流さない。通常の短いDB/RPC
   // エラーは従来どおり保持するため、復旧判断に必要な情報は失わない。
   const safeErrorMessage = result.error_msg === undefined ? null : summarizeDependencyError(result.error_msg);
+  // DB への保存を待たずに先に登録する（保存が遅れて呼び出し側が待ちを打ち切っても、通知は落ちない・ON-30）。
+  // cron 失敗は Slack に通報する（L7-A: logger.error → 30秒以内通知 の cron 版）。
+  // 各 cron ルートは error を catch → logCronRun('error') → 500 を return する設計で
+  // re-throw しないため instrumentation.ts の onRequestError に伝播せず、ここが
+  // 全ジョブ共通の唯一の通報チョークポイント。新規 cron も自動で通報対象になる。
+  // commit_sha / env の付与は alertCaughtError 内に集約済みのものを再利用する
+  // （env 依存の分岐を本ファイルに重複させない＝到達不能ブランチを作らない）。
+  // alertCaughtError は fire-and-forget・throw せず、SLACK 未設定（テスト/開発）
+  // では即 return するため本体・テストへの副作用はない。DB 記録の成否に依存させ
+  // ないため try/catch の外に置く（記録失敗時こそ通報が必要）。
+  if (status === 'error') {
+    alertCaughtError(`cron:${jobName}`, new Error(safeErrorMessage ?? 'unknown error'), `/api/cron/${jobName}`);
+  }
   let logPersisted = false;
   try {
     const supabase = createServiceRoleClient();
@@ -74,18 +88,6 @@ export async function logCronRun(
     });
   }
 
-  // cron 失敗は Slack に通報する（L7-A: logger.error → 30秒以内通知 の cron 版）。
-  // 各 cron ルートは error を catch → logCronRun('error') → 500 を return する設計で
-  // re-throw しないため instrumentation.ts の onRequestError に伝播せず、ここが
-  // 全ジョブ共通の唯一の通報チョークポイント。新規 cron も自動で通報対象になる。
-  // commit_sha / env の付与は alertCaughtError 内に集約済みのものを再利用する
-  // （env 依存の分岐を本ファイルに重複させない＝到達不能ブランチを作らない）。
-  // alertCaughtError は fire-and-forget・throw せず、SLACK 未設定（テスト/開発）
-  // では即 return するため本体・テストへの副作用はない。DB 記録の成否に依存させ
-  // ないため try/catch の外に置く（記録失敗時こそ通報が必要）。
-  if (status === 'error') {
-    alertCaughtError(`cron:${jobName}`, new Error(safeErrorMessage ?? 'unknown error'), `/api/cron/${jobName}`);
-  }
 
   // admin-dashboard への heartbeat 送信（fire-and-forget・env未設定なら no-op）。
   // status mapping: success/skipped→ok。`skipped` は対象0件・並行runに先取りされた等の
@@ -112,6 +114,11 @@ export interface CronErrorOptions {
   extraLog?: Record<string, unknown>;
   /** レスポンス body へ merge する追加フィールド（`error` の隣に足す既存フィールドの再現用）。 */
   extraBody?: Record<string, unknown>;
+  /**
+   * 記録の保存を待つ上限。過ぎたら待たずに 500 を返し、保存は応答の後も続ける（runAfterResponse）。
+   * error の通知は logCronRun が保存の前に登録するので、打ち切っても通知は落ちない。
+   */
+  waitMs?: number;
 }
 
 /**
@@ -138,7 +145,10 @@ export async function cronError(
   opts: CronErrorOptions = {}
 ): Promise<NextResponse> {
   const error_msg = summarizeDependencyError(cause);
-  await logCronRun(jobName, 'error', startedAt, { error_msg, ...opts.extraLog });
+  const logged = logCronRun(jobName, 'error', startedAt, { error_msg, ...opts.extraLog });
+  if (opts.waitMs === undefined) await logged;
+  else await withDeadline(logged, Math.max(1, opts.waitMs), 'cron-log')
+    .catch(() => { runAfterResponse(() => logged.then(() => undefined, () => undefined)); });
   return NextResponse.json({ error: opts.message ?? 'Internal error', ...opts.extraBody }, { status: 500 });
 }
 

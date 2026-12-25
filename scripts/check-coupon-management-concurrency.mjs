@@ -1,6 +1,8 @@
 // Synthetic PG17 transactions only. No provider calls, real recipients or business cleanup.
 import assert from 'node:assert/strict';
 import { execFileSync, spawn } from 'node:child_process';
+import { requireDisposableDatabase } from './disposable-db-guard.mjs';
+requireDisposableDatabase();
 const local = process.argv[2] === '--local-docker';
 const database = local ? (process.env.CARELINK_COUPON_TEST_DB || 'carelink_shadow') : 'carelink_shadow';
 assert.match(database,/^carelink_shadow[a-z0-9_]*$/);

@@ -6,6 +6,7 @@ import { lineSupportKnowledge,publicLineSupportAnswer } from './line-support-kno
 import { generateLineSupportDraft, supportHistorySchema } from './line-support-draft';
 import { dispatchLineSupportDelivery } from './line-support-delivery';
 import { postToSlack } from './slack';
+import { deliverLineSupportOperatorNotice,settleLineSupportFallbackNotice } from './line-support-operator-notice';
 
 export async function processLineSupportEvent(eventId: string): Promise<void> {
   if(process.env.LINE_SUPPORT_ENABLED!=='true')return;
@@ -48,6 +49,8 @@ export async function processLineSupportEvent(eventId: string): Promise<void> {
       if (done.status === 'completed') {
         const posted = await postToSlack({ text: notice, unfurl_links: false });
         if (!posted.ok) console.warn('[line-support-fallback]', posted.error);
+        // The same transaction already queued a durable notice; keep it only when this post did not arrive.
+        await settleLineSupportFallbackNotice(event.event_id, posted.ok);
       }
       return;
     }
@@ -71,11 +74,14 @@ export async function processLineSupportPending(): Promise<{processed:number;fai
     await processLineSupportEvent(event.event_id);
     const job=await lineSupportRpc('line_support_job_status',{p_event_id:event.event_id},supportJobSchema);
     if(job?.state==='pending'||job?.state==='processing')throw new Error('Support work remains pending');
+    let latest=job;
     if(job?.delivery_id&&job.rollout==='live'){
       await dispatchLineSupportDelivery(job.delivery_id);
       const current=await lineSupportRpc('line_support_job_status',{p_event_id:event.event_id},supportJobSchema);
       if(current&&(current.delivery_id||current.state==='pending'||current.state==='processing'))throw new Error('Support delivery remains pending');
+      latest=current;
     }
+    if(latest?.operator_notice)await deliverLineSupportOperatorNotice(event.event_id);
   }));
   const failed = results.filter(result => result.status === 'rejected').length;
   return {processed: results.length - failed, failed};

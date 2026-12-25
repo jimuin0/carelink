@@ -27,7 +27,21 @@ const SAFE_SLACK_ERROR_CODES = new Set([
   'not_authed', 'invalid_auth', 'token_revoked', 'account_inactive',
   'missing_scope', 'channel_not_found', 'not_in_channel', 'is_archived',
   'restricted_action', 'ratelimited', 'internal_error', 'fatal_error',
+  'thread_not_found', 'invalid_thread_ts',
 ]);
+
+// 通知専用チャンネル（C0A8QP9QA9F）では、このプロジェクトの親投稿「【carelink】」のスレッドへ入れる
+// （2026-12-13 本人決定。親投稿は業務Botで作成済み、ts は notify-hub/docs/parents.tsv）。
+// SLACK_THREAD_TS を設定するとその値を使い、空文字にすると直下へ投稿する。別チャンネルでは明示設定時だけ使う。
+export const SLACK_PROJECT_CHANNEL = 'C0A8QP9QA9F';
+export const SLACK_PROJECT_THREAD_TS_DEFAULT = '1797150589.437229';
+
+/** 宛先チャンネルに付ける親投稿の ts。付けないときは undefined。 */
+export function projectThreadTs(channel: string): string | undefined {
+  const configured = process.env.SLACK_THREAD_TS;
+  const value = (configured ?? (channel === SLACK_PROJECT_CHANNEL ? SLACK_PROJECT_THREAD_TS_DEFAULT : '')).trim();
+  return /^\d{1,16}\.\d{6}$/.test(value) ? value : undefined;
+}
 const TRANSIENT_GROUPING_SUPPRESSION_MS = 60 * 60 * 1000;
 const transientGroupingSuppressions = new Map<string, number>();
 
@@ -56,6 +70,12 @@ export interface SlackPostOptions {
   icon_emoji?: string;
   unfurl_links?: boolean;
   unfurl_media?: boolean;
+  /**
+   * true のとき、プロジェクトの親投稿のスレッドへ入れる（projectThreadTs）。thread_ts を指定したときは無視。
+   * 本人の対応が要る通知・ボタン付き・自前でスレッドを使う通知には付けない（チャンネル直下のまま）。
+   * 親投稿が見つからない（thread_not_found 等）ときは 1 回だけ直下へ送り直す（通知を失わない）。
+   */
+  projectThread?: boolean;
 }
 
 export interface SlackPostResult {
@@ -89,6 +109,15 @@ export async function postToSlack(opts: SlackPostOptions): Promise<SlackPostResu
   if (!channel) return { ok: false, error: 'no_channel' };
   if (!opts.text && !opts.blocks) return { ok: false, error: 'empty_payload' };
 
+  const threadTs = opts.thread_ts || (opts.projectThread ? projectThreadTs(channel) : undefined);
+  const first = await sendPostMessage(token, channel, { ...opts, thread_ts: threadTs });
+  if (!opts.thread_ts && threadTs && (first.error === 'thread_not_found' || first.error === 'invalid_thread_ts')) {
+    return sendPostMessage(token, channel, { ...opts, thread_ts: undefined });
+  }
+  return first;
+}
+
+async function sendPostMessage(token: string, channel: string, opts: SlackPostOptions): Promise<SlackPostResult> {
   const body: Record<string, unknown> = { channel };
   if (opts.text) body.text = opts.text;
   if (opts.blocks) body.blocks = opts.blocks;
@@ -117,8 +146,8 @@ export async function postToSlack(opts: SlackPostOptions): Promise<SlackPostResu
         : { ok: false, error: `http_${res.status}` };
     }
 
-    // Slack の ok は真偽値の true だけを成功とみなす（"false"・1 などを成功にしない・Codex 指摘 SLACK-06）
-    const json = (await res.json()) as { ok?: unknown; ts?: string; channel?: string; error?: unknown };
+    const json = (await res.json()) as { ok: unknown; ts?: string; channel?: string; error?: unknown };
+    // ok は真偽値の true だけを成功にする（文字列の "false" や数値を成功に読み替えない）
     if (json.ok !== true) return { ok: false, error: typeof json.error === 'string' && SAFE_SLACK_ERROR_CODES.has(json.error) ? json.error : 'unknown' };
     return { ok: true, ts: json.ts, channel: json.channel };
   } catch {
@@ -241,14 +270,6 @@ export async function getSlackUserEmail(userId: string): Promise<string | null> 
 }
 
 /**
- * ボタン操作への返事を、押した本人にだけ見える形で返す（response_url）。
- * 送り先は Slack の hooks.slack.com だけに限る（payload の値をそのまま送り先にしないため）。throw しない。
- * response_url が無い・Slack 以外のときは、channel と user が分かれば chat.postEphemeral で本人にだけ返す
- * （Slack の block_actions では response_url は必ず付くとは限らない・Codex 指摘 SLACK-02）。
- * text は通知の要約に使われ Slack の書式として解釈されるので、利用者の入力は blocks（plain_text）にだけ入れる。
- * 本人に届いたと Slack が答えたら true。どの経路も受け付けられなければ記録して false（throw しない）。
- */
-/**
  * ボタン操作の response_url を使って、元のメッセージのスレッドにチャンネルの全員へ見える返信を送る。
  * bot がチャンネルに投稿できない（not_in_channel 等）ときでも、response_url は Slack が操作に対して用意した
  * 送り先なので届く（Codex 指摘 SLACK-08・Slack 公式「Publishing responses in thread」）。
@@ -275,6 +296,14 @@ export async function replyInThreadViaResponseUrl(
   }
 }
 
+/**
+ * ボタン操作への返事を、押した本人にだけ見える形で返す（response_url）。
+ * 送り先は Slack の hooks.slack.com だけに限る（payload の値をそのまま送り先にしないため）。throw しない。
+ * response_url が無い・Slack 以外のときは、channel と user が分かれば chat.postEphemeral で本人にだけ返す
+ * （Slack の block_actions では response_url は必ず付くとは限らない・Codex 指摘 SLACK-02）。
+ * text は通知の要約に使われ Slack の書式として解釈されるので、利用者の入力は blocks（plain_text）にだけ入れる。
+ * 本人に届いたと Slack が答えたら true。どの経路も受け付けられなければ記録して false（throw しない）。
+ */
 export async function respondToSlackAction(
   responseUrl: unknown,
   text: string,

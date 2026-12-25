@@ -154,6 +154,7 @@ export async function GET(request: Request) {
         .from('facility_profiles')
         .update({ onboarding_email_sent_at: new Date().toISOString() })
         .eq('id', facility.id)
+        .eq('status', 'draft')
         .is('onboarding_email_sent_at', null)
         .select('id');
 
@@ -201,7 +202,8 @@ export async function GET(request: Request) {
           if (profileError) throw new Error('Owner profile lookup failed', { cause: profileError });
 
           if (!profile?.email) { noContact = true; }
-          else {
+          // 公開・停止への移行を検出したら送らず、下の未送信処理で送信権を戻す。
+          else if (setup.status === 'draft') {
             // 実際の送達可否で delivered を決める。safeSend は throw せず false を返すため、
             // ここで true 固定にすると送信失敗時も claim 解放（再送）が発火しない恒久 miss になる。
             delivered = await sendOnboardingFollowEmail({

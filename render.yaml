@@ -1,7 +1,8 @@
 # CareLink: business timings remain in src/lib/cron-jobs.data.json.
 # Existing names retain environment bindings; removed services must be suspended
 # (carelink-cron-heartbeat was folded into carelink-health-check; delete that service)
-# after the coordinated CARELINK_CRON_DISPATCH_FROM cutover (see docs).
+# after the coordinated cutover. carelink-booking-reminder and carelink-daily-summary were
+# merged into carelink-webhook-retry: suspend them after CARELINK_CRON_MERGE_FROM (see docs).
 
 services:
   - type: cron
@@ -11,44 +12,6 @@ services:
     schedule: "*/15 * * * *"
     buildCommand: echo "no build (Node 標準のみ)"
     startCommand: node scripts/cron-dispatch.mjs quarter-hour
-    buildFilter:
-      paths:
-        - scripts/**
-        - src/lib/cron-jobs.data.json
-        - src/lib/cron-dispatch.mjs
-        - src/lib/render-cron.mjs
-        - render.yaml
-        - package.json
-        - package-lock.json
-    envVars:
-      - fromGroup: carelink-cron-env
-
-  - type: cron
-    name: carelink-booking-reminder
-    runtime: node
-    region: oregon
-    schedule: "5,50 * * * *"
-    buildCommand: echo "no build (Node 標準のみ)"
-    startCommand: node scripts/cron-dispatch.mjs hourly
-    buildFilter:
-      paths:
-        - scripts/**
-        - src/lib/cron-jobs.data.json
-        - src/lib/cron-dispatch.mjs
-        - src/lib/render-cron.mjs
-        - render.yaml
-        - package.json
-        - package-lock.json
-    envVars:
-      - fromGroup: carelink-cron-env
-
-  - type: cron
-    name: carelink-daily-summary
-    runtime: node
-    region: oregon
-    schedule: "0,10,20,25,40 * * * *"
-    buildCommand: echo "no build (Node 標準のみ)"
-    startCommand: node scripts/cron-dispatch.mjs calendar
     buildFilter:
       paths:
         - scripts/**
@@ -73,6 +36,7 @@ services:
     buildFilter:
       paths:
         - scripts/**
+        - tools/cloudflare/slack-thread.mjs
         - src/lib/cron-jobs.data.json
         - src/lib/cron-dispatch.mjs
         - src/lib/render-cron.mjs

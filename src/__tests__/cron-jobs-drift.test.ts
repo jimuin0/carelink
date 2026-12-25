@@ -40,18 +40,25 @@ describe('cron ジョブ SSOT と cron.yml の整合（D-7 ドリフト検知）
   });
 
   it('cron.yml の schedule case の path が SSOT と一致', () => {
-    const cases = [...yml.matchAll(/P="(\/api\/cron\/[a-z0-9-]+)"/g)].map((m) => m[1]);
+    // 同じ時刻のジョブは P="/api/cron/a /api/cron/b" と空白区切りで並ぶ。
+    const cases = [...yml.matchAll(/P="(\/api\/cron\/[a-z0-9-]+(?: \/api\/cron\/[a-z0-9-]+)*)"/g)].flatMap((m) => m[1].split(' '));
     expect(cases.length).toBeGreaterThan(0);
     expect(toNames(cases)).toEqual(expected);
   });
 
   // --- schedule / intervalMinutes の整合（heartbeat の期待間隔ドリフト防止）---
 
-  /** case 行 "<cron>") P="/api/cron/<name>" から name→schedule を抽出。 */
+  /** case 行 "<cron>") P="/api/cron/<name>[ /api/cron/<name>]" から name→schedule を抽出。 */
   const caseScheduleByName: Record<string, string> = {};
-  for (const m of yml.matchAll(/"([^"]+)"\)\s*P="\/api\/cron\/([a-z0-9-]+)"/g)) {
-    caseScheduleByName[m[2]] = m[1];
+  for (const m of yml.matchAll(/"([^"]+)"\)\s*P="(\/api\/cron\/[^"]+)"/g)) {
+    for (const name of toNames(m[2].split(' '))) caseScheduleByName[name] = m[1];
   }
+
+  it('cron.yml の case に同じ schedule 式が2度現れない（後の行が黙って無視されるのを防ぐ）', () => {
+    const arms = [...yml.matchAll(/"([^"]+)"\)\s*P="/g)].map((m) => m[1]);
+    expect(arms.length).toBeGreaterThan(0);
+    expect(new Set(arms).size).toBe(arms.length);
+  });
 
   it('cron.yml の case schedule 式が SSOT.schedule と厳密一致', () => {
     const fromSsot = Object.fromEntries(CRON_JOBS.map((j) => [j.name, j.schedule]));

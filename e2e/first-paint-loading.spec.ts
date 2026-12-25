@@ -1,3 +1,4 @@
+import { managedVM } from '../scripts/managed-vm.cjs';
 import { approveSyntheticListing } from './listing-verification-fixture';
 /**
  * 「開いた最初のフレームで、まだ試してもいない結果を見せていないか」を検査する。
@@ -28,7 +29,7 @@ import { confirmSyntheticBookingPreparation } from './booking-preparation.seed';
 
 // Synthetic writes are confined to the disposable CI app/database lifecycle.
 test.beforeAll(() => {
-  if (process.env.GITHUB_ACTIONS !== 'true' || process.env.CI !== 'true'
+  if ((process.env.GITHUB_ACTIONS !== 'true' && !managedVM()) || process.env.CI !== 'true'
     || process.env.NEXT_PUBLIC_SUPABASE_URL !== 'https://localhost:54330'
     || process.env.PLAYWRIGHT_BASE_URL !== 'https://localhost:3000') {
     throw new Error('first-paint requires the managed isolated HTTPS CI lifecycle');

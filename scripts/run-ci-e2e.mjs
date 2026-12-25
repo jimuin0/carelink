@@ -1,3 +1,4 @@
+import { managedVM } from './managed-vm.cjs';
 // One disposable lifecycle: TLS dependency -> production build -> Playwright.
 // No application code, cookie security or browser mixed-content policy is bypassed.
 import { existsSync, mkdtempSync, writeFileSync, unlinkSync, rmdirSync } from 'node:fs';
@@ -50,7 +51,7 @@ async function run(args, env) {
 }
 
 async function main() {
-  if (process.env.GITHUB_ACTIONS !== 'true' || process.env.CI !== 'true'
+  if ((process.env.GITHUB_ACTIONS !== 'true' && !managedVM()) || process.env.CI !== 'true'
     || process.env.PLAYWRIGHT_BASE_URL !== 'https://localhost:3000'
     || process.env.NEXT_PUBLIC_SUPABASE_URL !== 'http://127.0.0.1:54321'
     || !process.env.RUNNER_TEMP || !isAbsolute(process.env.RUNNER_TEMP)
@@ -77,7 +78,7 @@ async function main() {
         return;
       }
       // Fixed destination, no user-supplied host, redirect following or logging.
-      const upstream = httpRequest({ hostname: '127.0.0.1', port: 54321,
+      const upstream = httpRequest({ ...(existsSync('/run/carelink/api') ? { socketPath: '/run/carelink/api' } : { hostname: '127.0.0.1', port: 54321 }),
         method: request.method, path: request.url,
         headers: { ...request.headers, host: '127.0.0.1:54321', connection: 'close' },
       }, result => {
@@ -102,7 +103,7 @@ async function main() {
         socket.end('HTTP/1.1 400 Bad Request\r\nConnection: close\r\n\r\n');
         return;
       }
-      const upstream = httpRequest({ hostname: '127.0.0.1', port: 54321,
+      const upstream = httpRequest({ ...(existsSync('/run/carelink/api') ? { socketPath: '/run/carelink/api' } : { hostname: '127.0.0.1', port: 54321 }),
         method: 'GET', path: request.url,
         headers: { ...request.headers, host: '127.0.0.1:54321' },
       });

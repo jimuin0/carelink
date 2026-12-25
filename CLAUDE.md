@@ -362,7 +362,7 @@ next/image 経由で表示できるドメイン」になる。かつて未許可
 ## cron スケジュール（SSOT＝`src/lib/cron-jobs.data.json`／`render.yaml` と `.github/workflows/cron.yml` に展開・UTC 指定／JST 併記）
 | path | cron(UTC) | JST |
 |------|-----------|-----|
-| booking-reminder | `5 * * * *` | 毎時05分（JST）。**送信するのは 9時台の run（09:05）だけ**（神原さん決定 2026年10月22日「朝9時に1回だけ」・`src/lib/reminder-schedule.ts`）。他の run は送信前 claim の回収と送達結果不明の監視だけ行い `skipped` を記録する。9時の run で送れなかった分（送信失敗・時間切れ＝deferred）は自動では再送されないため、run を `error`・503 で記録し Slack に件数を警報する |
+| booking-reminder | `0 * * * *` | 毎時00分（JST）。**送信するのは 9時台の run（09:00）だけ**（神原さん決定 2026年10月22日「朝9時に1回だけ」・`src/lib/reminder-schedule.ts`）。他の run は送信前 claim の回収と送達結果不明の監視だけ行い `skipped` を記録する。9時の run で送れなかった分（送信失敗・時間切れ＝deferred）は自動では再送されないため、run を `error`・503 で記録し Slack に件数を警報する |
 | daily-summary | `0 6 * * *` | 毎日 15:00 |
 | customer-segment | `0 7 * * 0` | 日曜 16:00（RFM 分類のみ・顧客へのメールは送らない） |
 | review-request | `0 18 * * *` | 毎日 03:00 |
@@ -371,14 +371,14 @@ next/image 経由で表示できるドメイン」になる。かつて未許可
 | birthday-coupon | `0 14 * * *` | 毎日 23:00 |
 | flag-reviews | `0 * * * *` | 毎時 |
 | favorites-digest | `0 15 * * 1` | 火曜 00:00 |
-| weekly-report | `10 22 * * 0` | 月曜 07:10 |
+| weekly-report | `15 22 * * 0` | 月曜 07:15 |
 | waitlist-notify | `30 * * * *` | 毎時30分 |
 | webhook-retry | `*/15 * * * *` | 15分毎 |
-| hpb-menu-scrape | `20 17 * * *` | 毎日 02:20 |
+| hpb-menu-scrape | `15 17 * * *` | 毎日 02:15 |
 | cron-heartbeat | `7,37 * * * *` | 毎時07分・37分（監視系の生存確認・`/api/health` の cron 鮮度判定に使う）。2026年11月13日から専用サービスは無く、`carelink-health-check`（5分おき・2,7,12…57分）の中で 7・37分の回だけ実行する（`MONITOR_RUNNER`・`src/lib/cron-dispatch.mjs`） |
-| threads-backfill | `50 * * * *` | 毎時50分（記事公開時のインライン Threads 投稿が transient 失敗した場合の自己修復） |
-| threads-token-refresh | `25 5 * * 3` | 水曜 14:25（Threads 長期トークン更新・60日失効に対し週次で更新） |
-| schema-drift-check | `40 17 * * *` | 毎日 02:40 |
+| threads-backfill | `45 * * * *` | 毎時45分（記事公開時のインライン Threads 投稿が transient 失敗した場合の自己修復） |
+| threads-token-refresh | `30 5 * * 3` | 水曜 14:30（Threads 長期トークン更新・60日失効に対し週次で更新） |
+| schema-drift-check | `45 17 * * *` | 毎日 02:45 |
 
 オーナーニュースレターの自動月次配信は廃止した（神原さん確定 2026年7月2日「お知らせがある時のみ」）。旧 `/api/cron/newsletter-digest` エンドポイント・専用ワークフロー `newsletter-digest.yml`・発火監視 `monthly-batch-watcher.yml` はすべて削除済み。全店に同一の全プラットフォーム集計（「新規予約 N」等）を一斉配信していた作りを根本から廃止した。ニュースレター配信は管理画面 `/admin/newsletters` で任意の件名・本文を作成し「今すぐ配信」する手動運用のみ（`api/admin/newsletter`・`api/admin/newsletter/[id]` action=send）。台帳テーブル `newsletter_send_log` は孤児化するが、`schema-drift-check` との整合のため DB・マイグレーション・スナップショットは残置（無害）。
 
@@ -386,7 +386,7 @@ next/image 経由で表示できるドメイン」になる。かつて未許可
 
 当時の有効状態やサービス数を現在の実態と決めつけない。構成・集約の正は `src/lib/cron-jobs.data.json` と `docs/render-cron-consolidation.md`。必要な作業では実際の有効状態とログを確認し、完了済みの切替・旧サービスの停止・初回確認を重複実行しない。
 
-【経緯】public repo の GitHub Actions scheduled workflow は GitHub が有料/private を優先し大幅に間引く（実測で cron.yml 最大176分・health-monitor 最大283分の空白）。恒久解として `render.yaml`（Render Cron Jobs・当初は機能ごとに独立サービス16本。現在は統合 dispatcher（`scripts/cron-dispatch.mjs` の quarter-hour／hourly／calendar）3サービス＋`carelink-health-check` の計4サービス＝構成の正は `render.yaml` と `docs/render-cron-consolidation.md`・SSOTは `src/lib/cron-jobs.data.json`、`src/__tests__/render-yaml-drift.test.ts` がドリフト検知）へ移行した（PR#382）。移行期間中は GitHub Actions + pg_cron + Render の三重化だったが、2026年7月29日に神原が `select cron.unschedule(jobname) from cron.job where jobname like 'carelink-%';` を実行し【pg_cron を撤去済み（15ジョブ全て解除・戻り値 true を確認）】。
+【経緯】public repo の GitHub Actions scheduled workflow は GitHub が有料/private を優先し大幅に間引く（実測で cron.yml 最大176分・health-monitor 最大283分の空白）。恒久解として `render.yaml`（Render Cron Jobs・当初は機能ごとに独立サービス16本。現在は統合 dispatcher（`scripts/cron-dispatch.mjs` の quarter-hour）1サービス＋`carelink-health-check` の計2サービス。hourly／calendar は切替時刻 `CARELINK_CRON_MERGE_FROM` の後に停止する＝構成の正は `render.yaml` と `docs/render-cron-consolidation.md`・SSOTは `src/lib/cron-jobs.data.json`、`src/__tests__/render-yaml-drift.test.ts` がドリフト検知）へ移行した（PR#382）。移行期間中は GitHub Actions + pg_cron + Render の三重化だったが、2026年7月29日に神原が `select cron.unschedule(jobname) from cron.job where jobname like 'carelink-%';` を実行し【pg_cron を撤去済み（15ジョブ全て解除・戻り値 true を確認）】。
 
 【2026年8月12日時点の実態】（当時どのスケジューラが動いていたかの観測記録）は `docs/render-cron-consolidation.md` の末尾へ逐語で移した。
 
@@ -435,7 +435,7 @@ next/image 経由で表示できるドメイン」になる。かつて未許可
 | PAYJP_SECRET_KEY / PAYJP_WEBHOOK_TOKEN / NEXT_PUBLIC_PAYJP_PUBLIC_KEY / PAYJP_FEATURED_PLAN_ID | PAY.JP の決済（2026年11月14日に Stripe から移行）。前 3 つが揃うと予約の前払い（`/api/payment/charge`）・有料オプションの月額（`/api/options/checkout`・プランはオプションと税込月額ごとに自動作成）・webhook が動く（`isPaymentsEnabled()`）。広告枠（`/admin/featured-ads`）の月額サブスク（2026年11月13日・点検 B2-1）はさらにプラン ID が要る（`isPayjpEnabled()`）。秘密鍵（`sk_`）・webhook の照合トークン（`whook_`・`X-Payjp-Webhook-Token`）・payjp.js の公開鍵（`pk_`・ビルド時に埋め込む公開値＝GitHub のリポジトリ変数）・税込 10,780 円/月のプラン ID。揃わない間は購入 UI・API を出さない（`src/lib/integration-availability.ts`）。未設定でも配信は止めたくないので `tools/cloudflare/required-worker-secrets.json` には載せない。申込時に PAY.JP のプラン金額が税込表示と一致するかを確かめ、食い違えば売らない |
 | LINE_CHANNEL_ACCESS_TOKEN_CARELINK / LINE_CHANNEL_SECRET / LINE_CHANNEL_SECRET_CARELINK / LINE_CUSTOMER_CHANNEL_ACCESS_TOKEN / LINE_CUSTOMER_CHANNEL_SECRET / LINE_LOGIN_CHANNEL_ID / NEXT_PUBLIC_LIFF_ID / NEXT_PUBLIC_LINE_CHANNEL_ID | LINE Messaging／LINE Login／LIFF。`*_CARELINK` は店舗用の公式アカウント（相談窓口・@549rbbyi）、`LINE_CUSTOMER_CHANNEL_*` は来院者向け（予約通知・@927zbsut・`/api/line/webhook`）。未設定なら来院者への LINE 通知は送らない（2026年11月27日 本人決定） |
 | LINE_WORKS_BOT_ID / LINE_WORKS_CLIENT_ID / LINE_WORKS_CLIENT_SECRET / LINE_WORKS_PRIVATE_KEY / LINE_WORKS_SERVICE_ACCOUNT | LINE WORKS 連携 |
-| SLACK_BOT_TOKEN / SLACK_SIGNING_SECRET / SLACK_DEFAULT_CHANNEL / SLACK_ADMIN_CHANNEL_ID | Slack 通知・スラッシュコマンド署名検証。Render の `carelink-health-check` は共有グループ `slack-gyomu-bot`（`SLACK_BOT_TOKEN`・`SLACK_ADMIN_CHANNEL_ID`）から受け取り、`SLACK_DEFAULT_CHANNEL` が無ければ `SLACK_ADMIN_CHANNEL_ID` へ通報する |
+| SLACK_BOT_TOKEN / SLACK_SIGNING_SECRET / SLACK_DEFAULT_CHANNEL / SLACK_ADMIN_CHANNEL_ID / SLACK_THREAD_TS | Slack 通知・スラッシュコマンド署名検証。Render の `carelink-health-check` は共有グループ `slack-gyomu-bot`（`SLACK_BOT_TOKEN`・`SLACK_ADMIN_CHANNEL_ID`）から受け取り、`SLACK_DEFAULT_CHANNEL` が無ければ `SLACK_ADMIN_CHANNEL_ID` へ通報する。`SLACK_THREAD_TS`（任意・秘密でない）：対応不要の通知を入れる親投稿の ts。未設定なら宛先が C0A8QP9QA9F のときだけ【carelink】の親投稿 `1797150589.437229` のスレッドへ、空文字で直下（2026-12-13 本人決定。本人対応・ボタン付き・自前スレッドの通知は直下。`docs/ai-handoffs/slack-thread.md`） |
 | GOOGLE_CLIENT_ID / GOOGLE_CLIENT_SECRET / GOOGLE_MAPS_API_KEY | Google カレンダー連携・地図 |
 | ANTHROPIC_API_KEY / CLAUDE_API_KEY / CLAUDE_MODEL / LINE_SUPPORT_CLAUDE_MODEL | AI サポート・LINE返信案（既存Claudeモデルを明示） |
 | LINE_SUPPORT_ENABLED / LINE_SUPPORT_DESTINATION | LINE相談機能の有効化・署名済みWebhookの宛先照合 |

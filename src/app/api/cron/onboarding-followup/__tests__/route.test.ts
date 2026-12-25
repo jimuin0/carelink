@@ -69,6 +69,7 @@ function facilitiesUpdate(claimed: any[] = [{ id: 'fac-123' }], releaseError: an
     }),
     error: releaseError ?? undefined,
   };
+  eqReturn.eq = jest.fn().mockReturnValue(eqReturn);
   return jest.fn().mockReturnValue({ eq: jest.fn().mockReturnValue(eqReturn) });
 }
 
@@ -592,6 +593,13 @@ describe('GET /api/cron/onboarding-followup', () => {
     expect(sendOnboardingFollowEmail).toHaveBeenCalledWith(expect.objectContaining({
       missingSteps: ['基本情報（キャッチコピー・施設紹介の表現）', '無料掲載を公開'], bookingSteps: [],
     }));
+  });
+
+  test.each(['published', 'suspended', null])('送信権取得後の状態が %s なら準備案内を送らない', async status => {
+    mockFromDelegate.mockImplementation(buildFrom({ setupProfile: { name: 'Synthetic', status } }));
+    await GET(makeRequest() as any);
+    expect(sendOnboardingFollowEmail).not.toHaveBeenCalled();
+    expect(facUpdateMock).toHaveBeenCalledWith({ onboarding_email_sent_at: null });
   });
 
   test('always includes publish step', async () => {

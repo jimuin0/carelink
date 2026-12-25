@@ -2,8 +2,8 @@
 
 前の記録：`/Users/kam/Projects/carelink/work/slack-resolve-thread/docs/ai-handoffs/slack-resolve-thread-reply.md`
 
-- リポジトリ：/Users/kam/Projects/carelink/work/slack-resolve-thread（ブランチ fix/slack-resolve-thread-reply）
-- 比較元：origin/main 66700930f77d5b58026f936df3513c104d2d0015
+- リポジトリ：/Users/kam/Projects/carelink/worktrees/slack-resolve-1225（ブランチ claude/slack-resolve-thread-reply-1225。もとは work/slack-resolve-thread の fix/slack-resolve-thread-reply、先頭 cdcf6d55）
+- 比較元：origin/main 21f380335e885917ab3c15fa2a98be5b0200239e（2026-12-25 に取り込んだ。競合は src/lib/slack.ts の1か所で、どちらも「ok は真偽値の true だけを成功にする」という同じ意味の行）
 - 依頼：前の記録と同じ（2026-12-11 本人指示。解決の結果を元のスレッドに対象の名前つきで返し、失敗の理由は押した本人にだけ返す）。
 
 ## 根本原因の見直し
@@ -34,3 +34,9 @@ origin/main からの差分すべて（src/lib/slack.ts、src/lib/inquiry-slack-
 必須の試験：`npx jest src/lib/__tests__/slack.test.ts src/lib/__tests__/inquiry-slack-actions.test.ts src/lib/__tests__/admin-inquiry-list.test.ts src/app/api/admin/inquiries src/app/api/slack src/app/admin/inquiries`
 
 実際の Slack・本番には送らないこと。秘密値を出力に書かないこと。
+
+## 経緯（2026-12-12〜25）
+
+- 12-12：前の記録で最終検査を2回行い、どちらも不合格（a8b783f1 で SLACK-09〜13、c7b6bd9b で SLACK-14〜16）。対応した cdcf6d55 の検査は、道具が「他の記録の台帳を確かめられない」と拒否して始まらなかった。
+- 12-14：神原さん「全部やめた作業なので退避して」により、ブランチを refs/archive/20261214-100912/fix-slack-resolve-thread-reply へ退避した。
+- 12-25：神原さん「Slackの「解決済みにする」修正も再開して」により再開。最新の main を取り込み、`respondToSlackAction` の説明コメントが別の関数の上にあったのを直した。動作は cdcf6d55 から変えていない。

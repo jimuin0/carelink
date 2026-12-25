@@ -19,6 +19,8 @@ jest.mock('@/lib/supabase-server', () => ({
 import {
   postToSlack,
   postToSlackWithThreadGrouping,
+  projectThreadTs,
+  SLACK_PROJECT_THREAD_TS_DEFAULT,
   sectionBlock,
   headerBlock,
   plainTextBlock,
@@ -167,6 +169,11 @@ describe('postToSlack', () => {
     const res = await postToSlack({ text: 'x' });
     expect(res.ok).toBe(false);
     expect(res.error).toBe('channel_not_found');
+  });
+
+  test.each([['文字列の false', 'false'], ['文字列の true', 'true'], ['数値の 1', 1]])('ok が真偽値でない（%s）応答は失敗にする', async (_l, ok) => {
+    mockFetch.mockResolvedValueOnce(new Response(JSON.stringify({ ok, ts: '1.2' }), { headers: { 'Content-Type': 'application/json' } }));
+    expect((await postToSlack({ text: 'x' })).ok).toBe(false);
   });
 
   test('HTTP エラーレスポンス → result.error に http_<status>', async () => {
@@ -614,5 +621,93 @@ describe('postToSlack blocks-only (text なし)', () => {
     const body = JSON.parse((mockFetch.mock.calls[0]![1] as RequestInit).body as string);
     expect(body.text).toBeUndefined();
     expect(body.blocks).toEqual(blocks);
+  });
+});
+
+// 2026-12-13 本人決定：通知専用チャンネル C0A8QP9QA9F ではプロジェクトの親投稿のスレッドへ入れる。
+describe('postToSlack projectThread（親投稿のスレッド）', () => {
+  let originalFetch: typeof fetch;
+  let mockFetch: jest.Mock;
+  const ORIGINAL = { token: process.env.SLACK_BOT_TOKEN, channel: process.env.SLACK_DEFAULT_CHANNEL, ts: process.env.SLACK_THREAD_TS };
+  const ok = () => new Response(JSON.stringify({ ok: true, ts: '1.000001', channel: 'C0A8QP9QA9F' }));
+  const fail = (error: string) => new Response(JSON.stringify({ ok: false, error }));
+  const bodyOf = (i: number) => JSON.parse((mockFetch.mock.calls[i]![1] as RequestInit).body as string);
+
+  beforeEach(() => {
+    originalFetch = global.fetch;
+    mockFetch = jest.fn().mockImplementation(async () => ok());
+    global.fetch = mockFetch as unknown as typeof fetch;
+    process.env.SLACK_BOT_TOKEN = 'xoxb-test-token';
+    process.env.SLACK_DEFAULT_CHANNEL = 'C0A8QP9QA9F';
+    delete process.env.SLACK_THREAD_TS;
+  });
+  afterEach(() => {
+    global.fetch = originalFetch;
+    for (const [key, value] of [['SLACK_BOT_TOKEN', ORIGINAL.token], ['SLACK_DEFAULT_CHANNEL', ORIGINAL.channel], ['SLACK_THREAD_TS', ORIGINAL.ts]] as const) {
+      if (value === undefined) delete process.env[key]; else process.env[key] = value;
+    }
+  });
+
+  test('既定の親投稿 ts は notify-hub の parents.tsv の carelink の値', () => {
+    expect(SLACK_PROJECT_THREAD_TS_DEFAULT).toBe('1797150589.437229');
+  });
+
+  test('C0A8QP9QA9F 宛て＋projectThread なら既定の thread_ts を付ける', async () => {
+    const res = await postToSlack({ text: 'x', projectThread: true });
+    expect(res.ok).toBe(true);
+    expect(mockFetch).toHaveBeenCalledTimes(1);
+    expect(bodyOf(0).thread_ts).toBe('1797150589.437229');
+  });
+
+  test('projectThread が無い通知（本人対応・ボタン付き）は thread_ts を付けない', async () => {
+    await postToSlack({ text: 'x' });
+    expect(bodyOf(0).thread_ts).toBeUndefined();
+  });
+
+  test('別チャンネル宛ては SLACK_THREAD_TS が無ければ付けない', async () => {
+    await postToSlack({ channel: 'C0OTHER', text: 'x', projectThread: true });
+    expect(bodyOf(0).thread_ts).toBeUndefined();
+  });
+
+  test('SLACK_THREAD_TS を設定するとその値を使い、空文字なら直下', async () => {
+    process.env.SLACK_THREAD_TS = ' 1700000000.123456 ';
+    await postToSlack({ channel: 'C0OTHER', text: 'x', projectThread: true });
+    expect(bodyOf(0).thread_ts).toBe('1700000000.123456');
+    process.env.SLACK_THREAD_TS = '';
+    await postToSlack({ text: 'x', projectThread: true });
+    expect(bodyOf(1).thread_ts).toBeUndefined();
+    process.env.SLACK_THREAD_TS = 'not-a-ts';
+    expect(projectThreadTs('C0A8QP9QA9F')).toBeUndefined();
+  });
+
+  test('明示した thread_ts は projectThread より優先し、失敗しても送り直さない', async () => {
+    mockFetch.mockImplementation(async () => fail('thread_not_found'));
+    const res = await postToSlack({ text: 'x', thread_ts: '1.000002', projectThread: true });
+    expect(res).toEqual({ ok: false, error: 'thread_not_found' });
+    expect(mockFetch).toHaveBeenCalledTimes(1);
+    expect(bodyOf(0).thread_ts).toBe('1.000002');
+  });
+
+  test.each(['thread_not_found', 'invalid_thread_ts'])('親投稿が無い（%s）ときは 1 回だけ直下へ送り直す', async (error) => {
+    mockFetch.mockImplementationOnce(async () => fail(error));
+    const res = await postToSlack({ text: 'x', projectThread: true });
+    expect(res.ok).toBe(true);
+    expect(mockFetch).toHaveBeenCalledTimes(2);
+    expect(bodyOf(0).thread_ts).toBe('1797150589.437229');
+    expect(bodyOf(1).thread_ts).toBeUndefined();
+  });
+
+  test('送り直しは 1 回だけ（2 回目も失敗ならその結果を返す）', async () => {
+    mockFetch.mockImplementation(async () => fail('thread_not_found'));
+    const res = await postToSlack({ text: 'x', projectThread: true });
+    expect(res).toEqual({ ok: false, error: 'thread_not_found' });
+    expect(mockFetch).toHaveBeenCalledTimes(2);
+  });
+
+  test('スレッド以外の失敗では送り直さない', async () => {
+    mockFetch.mockImplementation(async () => fail('channel_not_found'));
+    const res = await postToSlack({ text: 'x', projectThread: true });
+    expect(res).toEqual({ ok: false, error: 'channel_not_found' });
+    expect(mockFetch).toHaveBeenCalledTimes(1);
   });
 });

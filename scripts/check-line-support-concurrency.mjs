@@ -1,6 +1,8 @@
 // Real lock-contention acceptance; synthetic rows in the disposable CI database only.
 import assert from 'node:assert/strict';
 import {execFileSync,spawn} from 'node:child_process';
+import { requireDisposableDatabase } from './disposable-db-guard.mjs';
+requireDisposableDatabase();
 assert.equal(process.env.CI,'true');assert.equal(process.env.GITHUB_ACTIONS,'true');
 assert.ok(['localhost','127.0.0.1'].includes(process.env.PGHOST));assert.equal(process.env.PGPORT,'5432');
 assert.equal(process.env.PGUSER,'postgres');assert.ok(process.env.PGPASSWORD);
@@ -43,6 +45,7 @@ const accept=(id,body)=>`public.accept_line_support_event('${prefix}-${id}','${c
 try{
  assert.equal(query(`SELECT count(*) FROM auth.users WHERE id='${actor}'`),'0');
  assert.equal(query(`SELECT count(*) FROM public.line_support_conversations WHERE line_user_id='${customer}'`),'0');
+ assert.equal(query(`SELECT count(*) FROM public.operator_notices WHERE key LIKE 'line-support-operator%'`),'0');
  query(`INSERT INTO auth.users(id,email,email_confirmed_at) VALUES('${actor}','line-support-race@example.invalid',now()); UPDATE public.profiles SET is_platform_admin=true WHERE id='${actor}'`);owned=true;
  query(`SELECT public.manage_line_support('${actor}','rollout','{"mode":"observe"}'); SELECT public.manage_line_support('${actor}','pair_start','{"hash":"${'b'.repeat(64)}"}');
   SELECT public.confirm_line_support_pair_candidate('${'b'.repeat(64)}','${recipient}');SELECT public.manage_line_support('${actor}','pair_confirm','{}');SELECT public.manage_line_support('${actor}','rollout','{"mode":"live"}')`);
@@ -54,11 +57,16 @@ try{
  assert.equal(await contend('revoked-recipient',`UPDATE public.profiles SET is_platform_admin=false WHERE id='${actor}'`,
   `SELECT public.claim_line_support_delivery('${delivery}','${facts}') IS NULL`),'t');
  assert.equal(query(`SELECT state FROM public.line_support_deliveries WHERE id='${delivery}'`),'superseded');
+ // 権限を外す操作と送信が競合しても、返信案と運営への知らせが必ず1件ずつ残る。
+ assert.equal(query(`SELECT count(*) FROM public.operator_notices WHERE key='line-support-operator:${prefix}-event'`),'1');
+ assert.equal(query(`SELECT count(*) FROM public.operator_notices WHERE key LIKE 'line-support-operator-revoked:%'`),'1');
+ assert.equal(query(`SELECT count(*) FROM public.line_support_drafts WHERE id='${delivery}'`),'1');
  query(`UPDATE public.profiles SET is_platform_admin=true WHERE id='${actor}';SELECT ${accept('followup','追記')};
   SELECT public.claim_line_support_event('${prefix}-followup','${lease}');
   SELECT public.prepare_line_support_delivery('${prefix}-followup','${lease}','caeb2000-0000-4000-8000-000000000002','caeb3000-0000-4000-8000-000000000002','operator_draft','${facts}','運営の確認事項','synthetic-model','新しい文案')`);
  assert.equal(await contend('stale-draft',`SELECT ${accept('latest','さらに追記')}`,
   `SELECT public.claim_line_support_delivery('caeb2000-0000-4000-8000-000000000002','${facts}') IS NULL`),'t');
+ assert.equal(query(`SELECT count(*) FROM public.operator_notices WHERE key LIKE 'line-support-operator:%'`),'1');
  assert.equal(query(`SELECT body FROM public.line_support_events WHERE event_id='${prefix}-event'`),'相談の原文');
  console.log(JSON.stringify({passed:completed,observed_blockers:completed.length,provider_calls:0}));
 }finally{
@@ -68,5 +76,6 @@ try{
   DELETE FROM public.line_support_deliveries WHERE conversation_id IN(SELECT id FROM public.line_support_conversations WHERE line_user_id='${customer}');
   DELETE FROM public.line_support_drafts WHERE conversation_id IN(SELECT id FROM public.line_support_conversations WHERE line_user_id='${customer}');
   DELETE FROM public.line_support_events WHERE conversation_id IN(SELECT id FROM public.line_support_conversations WHERE line_user_id='${customer}');
-  DELETE FROM public.line_support_conversations WHERE line_user_id='${customer}';DELETE FROM auth.users WHERE id='${actor}';COMMIT;`);
+  DELETE FROM public.line_support_conversations WHERE line_user_id='${customer}';DELETE FROM auth.users WHERE id='${actor}';
+  DELETE FROM public.operator_notices WHERE key LIKE 'line-support-operator:${prefix}-%' OR key LIKE 'line-support-operator-revoked:%';COMMIT;`);
 }

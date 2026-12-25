@@ -44,6 +44,7 @@
 | API キー / Webhook URL / token が git・log・Slack に出た | シークレット漏洩 | [secret-leak.md](./secret-leak.md) |
 | Supabase / 決済（PAY.JP） / Resend / LINE が応答しない | 外部依存ダウン | [external-dep-down.md](./external-dep-down.md) |
 | DB 接続不能 / マイグレ失敗 / RLS 違反 / trigger 異常 / 静かなドリフト（本番と repo 乖離） | DB 起因 | [database-incident.md](./database-incident.md) |
+| 「LINE相談の返信案を担当者のLINEへ送れませんでした」「LINE相談の担当者から運営の権限が外れました」の通知 / LINE相談の画面に担当者の警告 | LINE相談の担当者が無効 | [line-support-operator.md](./line-support-operator.md) |
 
 ---
 
@@ -62,7 +63,7 @@
 
 以下の **全て** に当てはまる場合は「runbook 未整備の新症状」として扱う:
 
-1. 上表 5 分類のいずれにも症状が当てはまらない
+1. 上表のどの分類にも症状が当てはまらない
 2. Sentry / Vercel logs / Slack のいずれにも自動通知が出ていない
 3. 過去の commit log / runbook を grep しても類似事例が見つからない
 

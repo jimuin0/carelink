@@ -20,8 +20,8 @@ test.each([[],Array(501).fill(row),[{...row,email:'real@gmail.com'}],[{...row,id
 test('safe historical seed uses only fixed local Docker and encodes content without fabricating consent',()=>{
  seedSyntheticSalonHistory([{...row,facility_name:"Synthetic ' ); DROP TABLE salons; --"}]);
  const call=(execFileSync as jest.Mock).mock.calls[0];
- expect(call[0]).toBe('docker');expect(call[1]).toContain('supabase_db_carelink');
- expect(call[2].env).toEqual({PATH:process.env.PATH,DOCKER_HOST:'unix:///var/run/docker.sock'});
+ expect(call[0]).toBe(process.execPath);expect(call[1]).toEqual(['scripts/ci-fixture.mjs']);
+ expect(call[2].env).toEqual({PATH:process.env.PATH});
  expect(call[2].input).not.toContain('DROP TABLE salons');expect(call[2].input).not.toContain('registration_terms_sha256');
  expect(call[2].input).toContain("current_user<>'postgres'");
 });

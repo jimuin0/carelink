@@ -1,3 +1,4 @@
+import { managedVM } from '../scripts/managed-vm.cjs';
 import { test, expect, type Page } from '@playwright/test';
 import { createClient } from '@supabase/supabase-js';
 import { randomUUID } from 'node:crypto';
@@ -9,7 +10,7 @@ import { waitForVisibleDashboard } from './dashboard-readiness';
 // Real browser + Auth + application API + disposable Postgres. Never reuse a
 // running developer server, hosted credentials, provider send keys or real data.
 test.beforeAll(() => {
-  if (process.env.GITHUB_ACTIONS !== 'true' || process.env.CI !== 'true'
+  if ((process.env.GITHUB_ACTIONS !== 'true' && !managedVM()) || process.env.CI !== 'true'
     || process.env.NEXT_PUBLIC_SUPABASE_URL !== 'https://localhost:54330'
     || process.env.PLAYWRIGHT_BASE_URL !== 'https://localhost:3000'
     || process.env.SALON_REGISTRATION_V2_ENABLED !== 'true'

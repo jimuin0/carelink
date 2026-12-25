@@ -1,3 +1,4 @@
+import { managedVM } from '../scripts/managed-vm.cjs';
 // 管理画面（オーナー）E2E のセットアップ。
 // 1) CI の隔離 Supabase（supabase start で起動した一時 DB）に service role で
 //    テスト店舗＋オーナー＋スタッフ＋予約を seed する（本番には触れない）。
@@ -29,7 +30,7 @@ setup('provision test owner and authenticate', async ({ page }) => {
   const appUrl = new URL(process.env.PLAYWRIGHT_BASE_URL || 'http://localhost:3000');
   const localHosts = ['localhost', '127.0.0.1', '[::1]'];
   const localDependencyPort = dbUrl.port === '54321' || (dbUrl.port === '54330'
-    && process.env.GITHUB_ACTIONS === 'true' && process.env.CI === 'true'
+    && (process.env.GITHUB_ACTIONS === 'true' || managedVM()) && process.env.CI === 'true'
     && url === 'https://localhost:54330' && process.env.PLAYWRIGHT_BASE_URL === 'https://localhost:3000');
   if (!localHosts.includes(dbUrl.hostname) || !localDependencyPort
     || !localHosts.includes(appUrl.hostname) || appUrl.port !== '3000') {

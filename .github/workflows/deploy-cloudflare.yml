@@ -40,7 +40,12 @@ jobs:
     env:
       SLACK_BOT_TOKEN: ${{ secrets.SLACK_BOT_TOKEN }}
       SLACK_DEFAULT_CHANNEL: ${{ secrets.SLACK_DEFAULT_CHANNEL }}
+      SLACK_THREAD_TS_VAR: ${{ vars.SLACK_THREAD_TS }}
     steps:
+      # Variables は未設定だと空文字になる。空のまま SLACK_THREAD_TS を渡すと直下投稿の指定になるので、Slack の ts の形（数字.6桁）のときだけ渡す（改行を含む値で別の環境変数を書き込ませない）。
+      - name: Slack スレッド指定の受け渡し
+        run: |
+          if [[ "$SLACK_THREAD_TS_VAR" =~ ^[0-9]{1,16}\.[0-9]{6}$ ]]; then echo "SLACK_THREAD_TS=$SLACK_THREAD_TS_VAR" >> "$GITHUB_ENV"; fi
       - uses: actions/checkout@v4
         with:
           ref: main

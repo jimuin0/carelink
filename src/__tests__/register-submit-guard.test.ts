@@ -31,6 +31,7 @@ function fixture(env: Record<string, string>) {
       if (name === '@supabase/supabase-js') return { createClient };
       if (name === 'node:crypto') return { randomUUID: () => 'synthetic' };
       if (name === './facility-setup-observer') return observerExports;
+      if (name === '../scripts/managed-vm.cjs') return { managedVM: () => false };
       throw new Error('unexpected fixture import');
     },
   });

@@ -2,6 +2,8 @@
 import assert from 'node:assert/strict';
 import { execFileSync, spawn } from 'node:child_process';
 import { realpathSync, statSync } from 'node:fs';
+import { requireDisposableDatabase } from './disposable-db-guard.mjs';
+requireDisposableDatabase();
 const root=process.argv[2];
 let dbEnv;
 const args=['-X','-qAt','-v','ON_ERROR_STOP=1','-d','carelink_shadow'];

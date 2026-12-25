@@ -1,3 +1,4 @@
+import { managedVM } from '../scripts/managed-vm.cjs';
 import { execFileSync } from 'node:child_process';
 import { UUID_REGEX } from '../src/lib/constants';
 
@@ -7,7 +8,7 @@ import { UUID_REGEX } from '../src/lib/constants';
 const columns = ['id','email','facility_name','business_type','phone','representative_name',
   'contact_name','source','prefecture','city','address','building_name','is_public','status','created_at'];
 export function seedSyntheticSalonHistory(rows: Readonly<Record<string, unknown>>[]) {
-  if (process.env.CI !== 'true' || process.env.GITHUB_ACTIONS !== 'true'
+  if (process.env.CI !== 'true' || (process.env.GITHUB_ACTIONS !== 'true' && !managedVM())
     || process.env.NEXT_PUBLIC_SUPABASE_URL !== 'https://localhost:54330'
     || process.env.PLAYWRIGHT_BASE_URL !== 'https://localhost:3000'
     || process.env.RESEND_API_KEY || process.env.LINE_CHANNEL_ACCESS_TOKEN_CARELINK || process.env.LINE_CUSTOMER_CHANNEL_ACCESS_TOKEN) {
@@ -21,8 +22,8 @@ export function seedSyntheticSalonHistory(rows: Readonly<Record<string, unknown>
   }
   const fields=columns.filter(column=>rows.some(row=>Object.hasOwn(row,column)));
   const encoded=Buffer.from(JSON.stringify(rows)).toString('base64');
-  execFileSync('docker',['exec','-i','supabase_db_carelink','psql','-U','postgres','-d','postgres','-X','-q','-v','ON_ERROR_STOP=1'],{
-    env:{PATH:process.env.PATH,DOCKER_HOST:'unix:///var/run/docker.sock'},
+  execFileSync(process.execPath, ['scripts/ci-fixture.mjs'],{
+    env:{PATH:process.env.PATH},
     input:`BEGIN; DO $$ BEGIN IF current_database()<>'postgres' OR current_user<>'postgres'
       OR current_setting('server_version_num')::integer NOT BETWEEN 170000 AND 179999
       THEN RAISE EXCEPTION 'disposable owner import required'; END IF; END $$;
