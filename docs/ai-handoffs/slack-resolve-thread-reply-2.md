@@ -40,3 +40,10 @@ origin/main からの差分すべて（src/lib/slack.ts、src/lib/inquiry-slack-
 - 12-12：前の記録で最終検査を2回行い、どちらも不合格（a8b783f1 で SLACK-09〜13、c7b6bd9b で SLACK-14〜16）。対応した cdcf6d55 の検査は、道具が「他の記録の台帳を確かめられない」と拒否して始まらなかった。
 - 12-14：神原さん「全部やめた作業なので退避して」により、ブランチを refs/archive/20261214-100912/fix-slack-resolve-thread-reply へ退避した。
 - 12-25：神原さん「Slackの「解決済みにする」修正も再開して」により再開。最新の main を取り込み、`respondToSlackAction` の説明コメントが別の関数の上にあったのを直した。動作は cdcf6d55 から変えていない。
+
+## 自己検証（2026-12-25、b42fc4a9。この後の変更はこの記録だけ）
+
+- `npm run test:coverage:ci`：930ファイル20,218件合格、分岐100%の条件を満たし終了0。
+- 必須の試験と `inquiry-backlog.test.ts`：10ファイル342件合格。
+- `npm run lint`・`lint:debt`・`npx tsc --noEmit`・`npm run build`・`npm audit --audit-level=moderate`・静的な契約試験・`node --test`（隔離・配信・公開設定の検査）：すべて終了0。
+- E2E は公開CIで行う（未実行）。実際の Slack への送信は行っていない。
