@@ -1,6 +1,5 @@
 # LINE の返信案が人ごとに聞こえる点を直す（line-draft-voice-1225）
 
-- 論理変更ID：line-draft-voice-1225
 - 作業場所：`worktrees/ai-opus-sol-1224`、ブランチ `feat/line-draft-voice-1225`、比較元 `origin/main`（`04f9e1fc`）
 - 依頼（2026-12-25 本人）：試しの相談への返信案「掲載後の店舗写真の差し替えにつきましては、運営にて確認のうえ、ご案内いたします。」について「人ごとすぎる」
 
@@ -27,6 +26,8 @@
 このブランチのマージを revert する。
 
 ## 検査の記録
+必須の試験：`npx jest --coverage=false src/lib/__tests__/line-support src/app/api/line src/app/api/admin/line-support`
+
 - 2026-12-25 手元（コード変更のコミット `2c0e3166`）：`npm run test:coverage:ci` 931組・20,267件合格、分岐100%。`npm run lint`・`npm run lint:debt`・`npx tsc --noEmit`・`npm audit --audit-level=moderate`・gitleaks は指摘0件。
 - 未実施：本物の Sonnet での文面の比較（手元での実行がフックに止められたため、別の経路では行っていない）。反映後に本番の試しの相談で確かめる。E2E は PR の CI で確かめる。
 - 独立検査の全文は PR 本文に載せる（このファイルに追記すると対象の SHA が変わるため）。
