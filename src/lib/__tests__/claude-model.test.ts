@@ -1,4 +1,4 @@
-/** @jest-environment node */
+/** @jest-environment @stryker-mutator/jest-runner/jest-env/node */
 import type Anthropic from '@anthropic-ai/sdk';
 
 type Lib = typeof import('../claude-model');
