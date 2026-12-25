@@ -298,6 +298,7 @@ export default function RegisterLanding() {
               </div>
             </dl>
             <p className="mt-5 flex flex-wrap gap-x-6 gap-y-2">
+              <Link href="/register/faq" className="underline underline-offset-4">ほかの質問と答えを見る</Link>
               <Link href="/contact" className="underline underline-offset-4">運営に問い合わせる</Link>
               <a href={SHOP_LINE_ADD_FRIEND_URL} target="_blank" rel="noopener noreferrer" className="underline underline-offset-4">LINEで相談する（店舗の方向け）</a>
             </p>
