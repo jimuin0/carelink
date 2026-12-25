@@ -60,15 +60,18 @@ test('起動引数は Mac の資源を渡さず、イメージは digest で固�
 });
 
 // 偽の colima・limactl・docker だけを置いた HOME で、起動と停止の流れを通しで確かめる（本物の VM には触れない）。
-function scenario(action, { running = false, fullCheckFrom = 99, leftover = '', identity = lock.identity, change = () => {} } = {}) {
+function scenario(action, { running = false, fullCheckFrom = 99, leftover = '', identity = lock.identity, change = () => {},
+  exists = true, images = facts().images } = {}) {
   const root = mkdtempSync(join(tmpdir(), 'ci-vm-'));
   try {
     const bin = join(root, '.local/bin');
     mkdirSync(bin, { recursive: true });
     const value = JSON.parse(JSON.stringify(vm()).replaceAll(home, root));
     change(value.config);
-    const data = { vm: value, identity, leftover, fullCheckFrom, images: facts().images };
+    const data = { vm: value, identity, leftover, fullCheckFrom };
     writeFileSync(join(root, 'data.json'), JSON.stringify(data));
+    writeFileSync(join(root, 'images.json'), JSON.stringify(images));
+    if (exists) writeFileSync(join(root, 'exists'), '');
     if (running) writeFileSync(join(root, 'running'), '');
     const fake = `#!${process.execPath}
 const fs = require('fs'), path = require('path');
@@ -76,8 +79,8 @@ const root = ${JSON.stringify(root)}, data = JSON.parse(fs.readFileSync(root + '
 const name = path.basename(process.argv[1]), args = process.argv.slice(2), line = args.join(' ');
 fs.appendFileSync(root + '/calls', name + ' ' + line + '\\n');
 const on = fs.existsSync(root + '/running');
-if (name === 'limactl') console.log(JSON.stringify({ ...data.vm, status: on ? 'Running' : 'Stopped' }));
-else if (name === 'colima' && args[0] === 'start') fs.writeFileSync(root + '/running', '');
+if (name === 'limactl') { if (fs.existsSync(root + '/exists')) console.log(JSON.stringify({ ...data.vm, status: on ? 'Running' : 'Stopped' })); }
+else if (name === 'colima' && args[0] === 'start') { fs.writeFileSync(root + '/exists', ''); fs.writeFileSync(root + '/running', ''); }
 else if (name === 'colima' && args[0] === 'stop') fs.rmSync(root + '/running');
 else if (name === 'colima') console.log(line.includes('/proc/mounts') ? '/dev/root / ext4 rw 0 0' : line.includes('test -e') ? 'no' : '');
 else if (line === 'context show') console.log('default');
@@ -89,12 +92,14 @@ else if (line.includes('/default/docker.sock')) {
   } else console.log(String(25 * 1024 ** 3));
 } else if (line.includes(' info ')) console.log(data.identity);
 else if (line.includes('ps -aq')) console.log(data.leftover);
-else if (line.includes('image inspect')) console.log(data.images[args.at(-1)]);
+else if (line.includes('image inspect')) console.log(JSON.parse(fs.readFileSync(root + '/images.json', 'utf8'))[args.at(-1)]);
+else if (args[2] === 'tag') { const images = JSON.parse(fs.readFileSync(root + '/images.json', 'utf8')); images[args[4]] = args[3].split('@')[1]; fs.writeFileSync(root + '/images.json', JSON.stringify(images)); }
 `;
     for (const name of ['colima', 'limactl', 'docker']) { writeFileSync(join(bin, name), fake); chmodSync(join(bin, name), 0o755); }
     const result = spawnSync(process.execPath, [fileURLToPath(new URL('./ci-vm.mjs', import.meta.url)), action], { env: { HOME: root, PATH: '/nonexistent' }, encoding: 'utf8' });
     const calls = existsSync(join(root, 'calls')) ? readFileSync(join(root, 'calls'), 'utf8') : '';
-    return { status: result.status, text: result.stdout + result.stderr, started: calls.includes('colima start'), running: existsSync(join(root, 'running')) };
+    return { status: result.status, text: result.stdout + result.stderr, started: calls.includes('colima start'), running: existsSync(join(root, 'running')),
+      pulls: calls.split('\n').filter(line => line.includes(' pull ')).length };
   } finally { rmSync(root, { recursive: true, force: true }); }
 }
 
@@ -118,4 +123,23 @@ test('停止は、残りが無いときだけ行う', () => {
   const held = scenario('stop', { running: true, leftover: 'abc' });
   assert.deepEqual([held.status, held.running], [75, true], held.text);
   assert.equal(scenario('unknown').status, 64);
+});
+
+test('新設は、途中で外れたら止めておき、もう一度で続きから進む', () => {
+  const fresh = 'colima-new 1', total = Object.keys(lock.images).length;
+  const partial = { ...facts().images, [Object.keys(lock.images)[0]]: null };
+  for (const [name, options, expected] of [
+    ['VMが無い', { exists: false, identity: fresh, images: {} }, [0, true, true, total]],
+    ['作りかけの続き', { identity: fresh, images: partial }, [0, true, true, 1]],
+    ['先に全体検査が動いている', { exists: false, identity: fresh, images: {}, fullCheckFrom: 1 }, [75, false, false, 0]],
+    ['起動中に全体検査が始まった', { exists: false, identity: fresh, images: {}, fullCheckFrom: 2 }, [75, true, false, 0]],
+    ['イメージの途中で全体検査が始まった', { exists: false, identity: fresh, images: {}, fullCheckFrom: 4 }, [75, true, false, 1]],
+    ['識別情報の登録後に続きを行う', { images: partial }, [0, true, true, 1]],
+    ['新設の済んだVMがある', {}, [75, true, false, 0]],
+    ['動いているVMがある', { running: true, identity: fresh, images: partial }, [75, false, true, 0]],
+    ['設定が違うVMがある', { identity: fresh, change: config => { config.mounts = [{ location: '~' }]; } }, [75, false, false, 0]],
+  ]) {
+    const result = scenario('create', options);
+    assert.deepEqual([result.status, result.started, result.running, result.pulls], expected, `${name}: ${result.text}`);
+  }
 });
