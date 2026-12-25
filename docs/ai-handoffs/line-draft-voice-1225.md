@@ -27,3 +27,6 @@
 このブランチのマージを revert する。
 
 ## 検査の記録
+- 2026-12-25 手元（コード変更のコミット `2c0e3166`）：`npm run test:coverage:ci` 931組・20,267件合格、分岐100%。`npm run lint`・`npm run lint:debt`・`npx tsc --noEmit`・`npm audit --audit-level=moderate`・gitleaks は指摘0件。
+- 未実施：本物の Sonnet での文面の比較（手元での実行がフックに止められたため、別の経路では行っていない）。反映後に本番の試しの相談で確かめる。E2E は PR の CI で確かめる。
+- 独立検査の全文は PR 本文に載せる（このファイルに追記すると対象の SHA が変わるため）。
