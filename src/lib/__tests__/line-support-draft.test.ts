@@ -3,7 +3,7 @@ jest.mock('@anthropic-ai/sdk',()=>({__esModule:true,default:jest.fn()}));
 jest.mock('../chat-rate-limit',()=>({checkChatLimit:jest.fn(),chatDailyLimit:jest.fn(),CHAT_DAILY_WINDOW_MS:86400000}));
 import Anthropic from '@anthropic-ai/sdk';
 import { checkChatLimit,chatDailyLimit } from '../chat-rate-limit';
-import { generateLineSupportDraft,isDocumentQuestion,LINE_SUPPORT_DOCUMENT_REPLY,minimiseSupportContext,splitConsultation } from '../line-support-draft';
+import { generateLineSupportDraft,isDocumentQuestion,LINE_SUPPORT_DOCUMENT_REPLY,minimiseSupportContext,speakAsSender,splitConsultation } from '../line-support-draft';
 import { lineSupportKnowledge } from '../line-support-knowledge';
 const create=jest.fn(); const env={...process.env};
 const history=[{revision:1,message_type:'text',body:'ログインできません。'}];
@@ -417,3 +417,18 @@ test.each([
  const spy=jest.spyOn(console,'warn').mockImplementation();create.mockResolvedValue(response);
  try{expect((await generateLineSupportDraft(history,facts,conversation)).state).toBe('unavailable');expect(spy).toHaveBeenCalledWith('[line-support-draft]',reason);expect(JSON.stringify(spy.mock.calls)).not.toContain('private');expect(JSON.stringify(spy.mock.calls)).not.toContain('evil.invalid');}finally{spy.mockRestore();}
 });
+test('the reply speaks as CareLink itself and answers from published facts first',async()=>{
+ await generateLineSupportDraft(history,facts,conversation);const system=create.mock.calls[0][0].system as string;
+ expect(system).toContain('自分たちを第三者のように書かないでください');expect(system).toContain('最初に「はい、できます。」のように結論を書き');
+ expect(system).toContain('何を確認するのかを具体的に');expect(system).toContain(facts.facts.afterPublication);
+});
+test('the impersonal wording from the 2026-12-25 device test never reaches the operator',async()=>{
+ create.mockResolvedValue({stop_reason:'end_turn',content:[{type:'text',text:JSON.stringify({text:'ご質問ありがとうございます。\n\n掲載後の店舗写真の差し替えにつきましては、運営にて確認のうえ、ご案内いたします。',missingInformation:[],sourceUrls:[],documentList:false})}]});
+ const result=await generateLineSupportDraft(history,facts,conversation);if(result.state!=='ready')throw new Error('not ready');
+ expect(result.draft.text).toBe('ご質問ありがとうございます。\n\n掲載後の店舗写真の差し替えにつきましては、確認のうえ、ご案内いたします。');
+});
+test.each([
+ ['運営で確認いたします。','確認いたします。'],['CareLink運営にて内容を確認します。','内容を確認します。'],['CareLinkの運営側で状況を確認します。','状況を確認します。'],
+ ['恐れ入ります。運営担当者にてお調べします。','恐れ入ります。お調べします。'],['後日、運営より改めてご連絡いたします。','後日、改めてご連絡いたします。'],['運営事務局からご案内します。','ご案内します。'],
+])('our own work is written in the first person: %s',(input,output)=>{expect(speakAsSender(input)).toBe(output);});
+test.each(['店舗の運営で確認が必要な書類です。','運営者が確認できる書類をご用意ください。','運営からのお知らせメールをご覧ください。','運営にご不明点をお送りください。','お店の運営にて確認ください。'])('other uses of the word are untouched: %s',text=>{expect(speakAsSender(text)).toBe(text);});

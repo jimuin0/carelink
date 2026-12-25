@@ -12,12 +12,13 @@ export function lineSupportKnowledge(deployment: string | null) {
     pricing: LISTING_FEES_NOTICE,
     industries: businessTypes.filter(value => value !== 'その他').map(businessTypeLabel),
     registration: REGISTRATION_STEPS.map(step => `${step.title}：${step.detail}`),
-    registrationScope: '標準の掲載手順です。個別の書類提出条件は運営へご相談ください。',
+    registrationScope: '標準の掲載手順です。個別の書類提出条件は、このLINEでそのままご相談ください。',
     documentRequirement: REGISTRATION_STEPS.find(step => step.key === 'documents')?.detail ?? null,
     documentTiming: '掲載申込は書類が手元になくても先に送信できます。書類は申込とアカウント作成の後、公開前に提出します。',
     acceptedDocuments: listingEvidenceOptions.map(option => option.label),
     publication: LISTING_PUBLISH_REQUIREMENT,
     photos: REGISTER_PHOTO_REQUIREMENT,
+    afterPublication: '掲載した後も、店舗情報・メニュー・写真は店舗の管理画面からいつでも変更できます。写真は「写真管理」の画面で、追加、掲載から外す操作、メイン写真の設定ができます。',
     sources: ['https://carelink-jp.com/register', 'https://carelink-jp.com/register/guide', 'https://carelink-jp.com/terms'],
   };
   return {
