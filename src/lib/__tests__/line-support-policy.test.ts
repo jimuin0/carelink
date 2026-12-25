@@ -1,3 +1,5 @@
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { businessTypes } from '../constants';
 import { businessTypeLabel } from '../business-type-label';
 import { REGISTRATION_STEPS } from '../registration-flow';
@@ -17,6 +19,15 @@ describe('LINE support shared facts and dispatch policy', () => {
     const changed = JSON.parse(JSON.stringify(knowledge));
     changed.facts.registration[2] = '書類の提出：新しい公開条件';
     expect(publicLineSupportAnswer('登録方法', changed)?.text).toContain('新しい公開条件');
+  });
+  test('changes after publication describe controls that exist on the photo page', () => {
+    const page = readFileSync(join(process.cwd(), 'src/app/admin/photos/page.tsx'), 'utf8');
+    for (const label of ['写真管理', '掲載から外す', 'メイン写真', '写真を選択']) expect(page).toContain(label);
+    for (const label of ['写真管理', '追加', '掲載から外す', 'メイン写真']) expect(knowledge.facts.afterPublication).toContain(label);
+  });
+  test('customer-facing facts do not refer to the sender as a third party', () => {
+    expect(JSON.stringify(knowledge.facts)).not.toMatch(/運営(?:へ|に|にて|より|から)/);
+    expect(publicLineSupportAnswer('登録方法', knowledge)?.text).toContain('このLINEでそのままご相談ください');
   });
   test.each(['内科', '歯科', '病院', '皮膚科', '小児科'])('recognises current medical industry %s', input => {
     expect(publicLineSupportAnswer(input, knowledge)?.text).toContain('業種に含まれています');

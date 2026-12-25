@@ -94,6 +94,17 @@ export function isDocumentQuestion(history: SupportHistory, modelFlag: boolean):
   return modelFlag || FIXED_REPLY_FORMS.some(form => form.test(core));
 }
 
+/**
+ * The sender is the CareLink team itself, so "the operator will check" reads as if someone else were responsible.
+ * Only a clause-initial phrase about our own checking or contacting is shortened; other uses of 運営 stay untouched.
+ */
+export function speakAsSender(text: string): string {
+  return text.replace(
+    /(^|[、。！？!?\s])(?:CareLinkの?)?運営(?:側|チーム|事務局|担当者?)?(?:(?:にて|で)(?=(?:内容|状況|詳細)?を?(?:確認|お調べ))|(?:より|から)(?=(?:改めて|あらためて|追って|折り返し)?、?(?:ご案内|ご連絡|ご返信|ご回答|お知らせ)))/g,
+    '$1',
+  );
+}
+
 type DraftFailure = 'configuration' | 'conversation_quota' | 'global_quota' | 'provider_error' | 'incomplete_response' | 'invalid_json' | 'invalid_schema';
 function unavailable(reason:DraftFailure){
   // Fixed codes only: never log the model response, request, SDK error, or credential.
@@ -129,6 +140,9 @@ export async function generateLineSupportDraft(history: SupportHistory, knowledg
         '個別の提出猶予（書類を公開後に出すこと）や審査・承認状況は公開情報だけでは判定できないため、約束せず運営の確認点に含めてください。',
         'textはquestion（最新の相談）で聞かれたことだけに丁寧に答えてください。earlierMessagesは文脈の確認用で、そこにある別の質問や、聞かれていない公開情報（料金・掲載料・写真・業種など）を返信に含めないでください。',
         'この会話自体がCareLinkの問い合わせ窓口なので、「サポートまでお問い合わせください」など別の窓口へ誘導しないでください。「大丈夫です」などのくだけた表現は使わず、「問題ございません」「可能です」などの丁寧な表現にしてください。',
+        '返信の送り主は、相談を受けているCareLink運営自身です。「運営にて確認のうえ」「運営よりご案内します」「担当者が確認します」のように、自分たちを第三者のように書かないでください。確認が必要なときは「お調べして、このLINEで改めてご連絡いたします。」のように、自分がすることとして書いてください。',
+        '公開情報で答えられる質問には、確認や後日の案内に回さず、最初に「はい、できます。」のように結論を書き、続けて相手がすぐ動ける具体的な方法を書いてください。掲載後の変更（afterPublication）も公開情報です。',
+        '公開情報だけで答えられないときも、「確認します」だけで終えず、相談の内容を受け止めたうえで、何を確認するのかを具体的に書いてください。',
         '不明な内容は推測せずmissingInformationに記載。既に回答されたことは聞き直さず、必要な質問は最小限にしてください。',
         'textは顧客に送れる自然な文章、missingInformationは運営向けの確認点、sourceUrlsは根拠の公式URLです。',
         'textは丁寧で親しみやすいです・ます調にし、最初の相談には「お問い合わせありがとうございます。」など状況に合った挨拶を添えてください。継続中の会話で挨拶を繰り返さず、利用実績が不明な相手へ「いつもご利用ありがとうございます」とは書かないでください。',
@@ -144,7 +158,7 @@ export async function generateLineSupportDraft(history: SupportHistory, knowledg
     const draft = lineSupportDraftSchema.safeParse(JSON.parse(text));
     if (!draft.success) return unavailable('invalid_schema');
     // Enforce the requested LINE copy style even if the model ignores the prompt.
-    const body = draft.data.text
+    const body = speakAsSender(draft.data.text)
       .replace(/CareLink\s*[（(]ケアリンク[）)]/g, 'CareLink').replace(/\*\*/g, '').replace(/公官庁/g, '官公庁').trim();
     const plainDraft = lineSupportDraftSchema.safeParse({ ...draft.data, text: isDocumentQuestion(history, draft.data.documentList) ? LINE_SUPPORT_DOCUMENT_REPLY : body });
     if (!plainDraft.success) return unavailable('invalid_schema');
