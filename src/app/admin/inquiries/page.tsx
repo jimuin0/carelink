@@ -51,6 +51,10 @@ export default function AdminInquiriesPage() {
   const [loadError, setLoadError] = useState<InquiryLoadError | null>(null);
   const [nextCursor, setNextCursor] = useState<InquiryCursor | null>(null);
   const [statusFilter, setStatusFilter] = useState<string>('open');
+  // Slack の返信のリンク（?id=受付番号）から開いたときは、その1件だけを表示する
+  const [focusId, setFocusId] = useState<string | null>(null);
+  const focusIdRef = useRef<string | null>(null);
+  const [focusReady, setFocusReady] = useState(false);
   const [expandedId, setExpandedId] = useState<string | null>(null);
   const [editingNotes, setEditingNotes] = useState<Record<string, string>>({});
   const [savingId, setSavingId] = useState<string | null>(null);
@@ -79,8 +83,9 @@ export default function AdminInquiriesPage() {
   }, []);
 
   const fetchPage = useCallback(async (cursor: InquiryCursor | null, signal: AbortSignal, filter: string) => {
-    const params = new URLSearchParams({ status: filter || 'all' });
+    const params = new URLSearchParams({ status: focusIdRef.current ? 'all' : filter || 'all' });
     if (cursor) params.set('cursor', JSON.stringify(cursor));
+    if (focusIdRef.current) params.set('id', focusIdRef.current);
     const response = await fetch(`/api/admin/inquiries?${params.toString()}`, { cache: 'no-store', signal });
     if (response.status === 401) throw new InquiryAccessError('unauthorized');
     if (response.status === 403) throw new InquiryAccessError('forbidden');
@@ -140,6 +145,34 @@ export default function AdminInquiriesPage() {
 
   useEffect(() => {
     let active = true;
+    // URL はブラウザでしか読めないので、描画の後に読む（サーバー描画との食い違いを作らない）
+    void Promise.resolve().then(() => {
+      if (!active) return;
+      const requested = new URLSearchParams(window.location.search).get('id');
+      if (requested && UUID_REGEX.test(requested)) {
+        focusIdRef.current = requested;
+        setFocusId(requested);
+        setExpandedId(requested);
+      }
+      setFocusReady(true);
+    });
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  const clearFocus = () => {
+    focusIdRef.current = null;
+    setFocusId(null);
+    window.history.replaceState(null, '', window.location.pathname);
+    // 「すべて」の絞り込みに切り替えて読み直す（受付番号の指定を外しても、初期の「未対応」のまま残らないように・Codex 指摘 SLACK-16）
+    statusFilterRef.current = '';
+    if (statusFilter === '') void load(); else setStatusFilter('');
+  };
+
+  useEffect(() => {
+    if (!focusReady) return undefined;
+    let active = true;
     pageMounted.current = true;
     void Promise.resolve().then(() => {
       if (active) return load();
@@ -152,7 +185,7 @@ export default function AdminInquiriesPage() {
       activeListRequest.current?.abort();
       activeListRequest.current = null;
     };
-  }, [load, statusFilter]);
+  }, [load, statusFilter, focusReady]);
 
   useEffect(() => {
     replyStatusMounted.current = true;
@@ -252,6 +285,15 @@ export default function AdminInquiriesPage() {
       }
     }
   };
+
+  // 受付番号のリンクで開いた1件も、一覧で手で開いたときと同じく返信履歴を読む
+  // （読まないと返信欄が無効のままになる・Codex 指摘 SLACK-12）。開くのは最初の1回だけ。
+  const focusReplyRequested = useRef<string | null>(null);
+  useEffect(() => {
+    if (!focusId || focusReplyRequested.current === focusId) return;
+    focusReplyRequested.current = focusId;
+    void Promise.resolve().then(() => loadReplyStatus(focusId));
+  });
 
   /**
    * 【2026年7月28日 新設】問い合わせへの返信を CareLink から直接送る。
@@ -423,6 +465,13 @@ export default function AdminInquiriesPage() {
         ))}
       </div>
 
+      {focusId && (
+        <div role="status" className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-sky-200 bg-sky-50 px-3 py-2 text-sm">
+          <span>受付番号 <span className="font-mono break-all">{focusId}</span> の問い合わせだけを表示しています。</span>
+          <button type="button" onClick={clearFocus} className="text-sky-700 underline">すべての問い合わせを表示</button>
+        </div>
+      )}
+
       {/* チケット一覧 */}
       {loading ? (
         <div className="py-12 text-center">
@@ -436,7 +485,7 @@ export default function AdminInquiriesPage() {
       ) : loadError === 'unauthorized' ? (
         <div role="alert" className="bg-white rounded-xl border border-rose-200 p-8 text-center">
           <p className="font-bold">ログインが必要です。</p>
-          <Link href="/auth/login?redirect=%2Fadmin%2Finquiries" className="mt-4 inline-block underline">ログイン画面へ</Link>
+          <Link href={`/auth/login?redirect=${encodeURIComponent(focusId ? `/admin/inquiries?id=${focusId}` : '/admin/inquiries')}`} className="mt-4 inline-block underline">ログイン画面へ</Link>
         </div>
       ) : loadError ? (
         <LoadError onRetry={load} message="問い合わせの読み込みに失敗しました" />
@@ -494,6 +543,7 @@ export default function AdminInquiriesPage() {
                   <p className="text-sm text-gray-700 whitespace-pre-wrap bg-gray-50 rounded-lg p-3">
                     {c.message}
                   </p>
+                  <p className="text-xs text-gray-500">受付番号：<span className="font-mono break-all">{c.id}</span></p>
 
                   {/* 流入元情報 */}
 <div className="bg-sky-50 border border-sky-100 rounded-lg p-3">
