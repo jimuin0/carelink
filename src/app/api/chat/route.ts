@@ -7,12 +7,17 @@
 import { NextResponse } from 'next/server';
 import Anthropic from '@anthropic-ai/sdk';
 import { checkChatLimit, chatDailyLimit, chatUsageCount, CHAT_DAILY_WINDOW_MS } from '@/lib/chat-rate-limit';
+import { claudeReplyText, createClaudeMessage } from '@/lib/claude-model';
 import { getClientIp } from '@/lib/client-ip';
 import { withRoute } from '@/lib/with-route';
 import { verifyRecaptcha } from '@/lib/recaptcha';
 import { offeredPlanLabels, unofferedFeatureNotice } from '@/lib/feature-toggles';
 
 export const maxDuration = 30;
+
+// 画面側は 30 秒で待つのをやめる。手前の確認（回数・bot）に使った時間を引いて、必ずその前に答えるか断る。
+const REQUEST_BUDGET_MS = 27_000;
+const PROVIDER_BUDGET_MS = 18_000;
 
 const SYSTEM_PROMPT = `あなたはCareLink（ケアリンク）の公式AIアシスタントです。
 CareLinkは鍼灸・整体・マッサージなどの施術施設を検索・予約できる日本のプラットフォームです。
@@ -36,6 +41,7 @@ CareLinkは鍼灸・整体・マッサージなどの施術施設を検索・予
 ${unofferedFeatureNotice()}`;
 
 export const POST = withRoute(async (request) => {
+  const startedAt = Date.now();
   const ip = getClientIp(request);
   const burst = await checkChatLimit(`chat:${ip}`, 5, 60000);
   if (burst === 'unavailable') return NextResponse.json({ error: 'AIの利用状況を確認できません。時間をおいて再試行してください。' }, { status: 503 });
@@ -61,6 +67,8 @@ export const POST = withRoute(async (request) => {
   // Drop leading assistant turns (e.g. the UI greeting, or a cut by slice)
   // so a malformed history never spends the paid daily quota on a 4xx.
   while (validMessages.length > 0 && validMessages[0].role === 'assistant') validMessages.shift();
+  // Sonnet also rejects a conversation that ends with an assistant turn.
+  while (validMessages.at(-1)?.role === 'assistant') validMessages.pop();
 
   if (validMessages.length === 0) {
     return NextResponse.json({ error: 'No valid messages' }, { status: 400 });
@@ -85,25 +93,27 @@ export const POST = withRoute(async (request) => {
   if (daily === 'limited') return NextResponse.json({ code: 'CHAT_GLOBAL_QUOTA_LIMIT', error: 'AIの24時間の利用上限に達しました。時間をおいて再試行してください。' }, { status: 429 });
 
   let providerTimer: ReturnType<typeof setTimeout> | undefined;
-  const providerDeadline = Date.now() + 10_000;
+  const providerBudget = Math.min(PROVIDER_BUDGET_MS, REQUEST_BUDGET_MS - (Date.now() - startedAt));
+  const providerDeadline = Date.now() + providerBudget;
   try {
-    const anthropic = new Anthropic({ apiKey: process.env.ANTHROPIC_API_KEY, timeout: 10_000, maxRetries: 0 });
+    const anthropic = new Anthropic({ apiKey: process.env.ANTHROPIC_API_KEY, timeout: PROVIDER_BUDGET_MS, maxRetries: 0 });
     const controller = new AbortController();
     if (Date.now() >= providerDeadline) throw new Error('AI reply unconfirmed');
     // SDK timeout alone ends at headers. Bound the complete parsed reply too.
-    const response = await Promise.race([anthropic.messages.create({
-      model: 'claude-haiku-4-5-20251001',
-      max_tokens: 512,
+    const { message } = await Promise.race([createClaudeMessage(anthropic, {
+      // 思考の分を含む上限。返答の長さは指示文（3文以内）で決まる。
+      max_tokens: 2048,
+      output_config: { effort: 'low' },
       system: SYSTEM_PROMPT,
       messages: validMessages,
     }, { signal: controller.signal }), new Promise<never>((_, reject) => {
-      providerTimer = setTimeout(() => { controller.abort(); reject(new Error('AI reply unconfirmed')); }, 10_000);
+      providerTimer = setTimeout(() => { controller.abort(); reject(new Error('AI reply unconfirmed')); }, providerBudget);
     })]);
     if (Date.now() >= providerDeadline) throw new Error('AI reply unconfirmed');
-    const text = response.content[0]?.type === 'text' ? response.content[0].text : '';
+    const text = claudeReplyText(message);
     if (typeof text !== 'string' || !text.trim()) throw new Error('unconfirmed AI reply');
     console.info('[chat] provider_call', { outcome: 'completed',
-      inputTokens: chatUsageCount(response.usage?.input_tokens), outputTokens: chatUsageCount(response.usage?.output_tokens) });
+      inputTokens: chatUsageCount(message.usage?.input_tokens), outputTokens: chatUsageCount(message.usage?.output_tokens) });
     return NextResponse.json({ reply: text });
   } catch {
     // An unknown provider result consumes its reserved quota; never refund it

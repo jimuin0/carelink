@@ -32,7 +32,7 @@ import { POST } from '../route';
 const anthropicCtorArgs = (Anthropic as unknown as jest.Mock).mock.calls[0]?.[0];
 
 const VALID_AI_RESPONSE = {
-  content: [{ type: 'text', text: '{"summary":"腰痛","recommended_treatments":[{"name":"鍼灸","description":"効果的","icon":"🎯"}],"search_keywords":["腰痛 鍼灸"],"caution":null,"tips":["温める"]}' }],
+  stop_reason: 'end_turn', content: [{ type: 'thinking', thinking: '' }, { type: 'text', text: '{"summary":"腰痛","recommended_treatments":[{"name":"鍼灸","description":"効果的","icon":"🎯"}],"search_keywords":["腰痛 鍼灸"],"caution":null,"tips":["温める"]}' }],
 };
 
 beforeEach(() => {
@@ -64,7 +64,7 @@ const validRequest = {
 
 describe('POST /api/symptoms/suggest', () => {
   test('Anthropic クライアントは timeout と再試行なしで作られる', () => {
-    expect(anthropicCtorArgs).toMatchObject({ timeout: 10_000, maxRetries: 0 });
+    expect(anthropicCtorArgs).toMatchObject({ timeout: 25_000, maxRetries: 0 });
   });
   test('共有24時間上限に達したら AI を呼ばず 429', async () => {
     (checkChatLimit as jest.Mock).mockResolvedValue('limited');
@@ -160,9 +160,19 @@ describe('POST /api/symptoms/suggest', () => {
   });
 
   test('AI returns invalid JSON → 500', async () => {
-    mockCreate = jest.fn().mockResolvedValue({ content: [{ type: 'text', text: 'not json' }] });
+    mockCreate = jest.fn().mockResolvedValue({ stop_reason: 'end_turn', content: [{ type: 'text', text: 'not json' }] });
     const res = await POST(makeRequest(validRequest) as any);
     expect(res.status).toBe(500);
+  });
+
+  test('途中で切れた答えは使わない → 500', async () => {
+    mockCreate = jest.fn().mockResolvedValue({ ...VALID_AI_RESPONSE, stop_reason: 'max_tokens' });
+    expect((await POST(makeRequest(validRequest) as any)).status).toBe(500);
+  });
+
+  test('推論は low、思考の分を含む上限で Sonnet に依頼する', async () => {
+    await POST(makeRequest(validRequest) as any);
+    expect(mockCreate.mock.calls[0][0]).toMatchObject({ model: 'claude-sonnet-5-6', max_tokens: 3000, output_config: { effort: 'low' } });
   });
 
   test('rate limit params (10 req/min per IP)', async () => {
@@ -203,7 +213,7 @@ describe('POST /api/symptoms/suggest', () => {
 
   test('AI レスポンスに JSON なし → 500', async () => {
     mockCreate.mockResolvedValue({
-      content: [{ type: 'text', text: 'JSONがありません' }],
+      stop_reason: 'end_turn', content: [{ type: 'text', text: 'JSONがありません' }],
     });
     const res = await POST(makeRequest(validRequest) as any);
     expect(res.status).toBe(500);
@@ -211,7 +221,7 @@ describe('POST /api/symptoms/suggest', () => {
 
   test('AI レスポンスが text 以外の type → text は空文字、JSONなし → 500', async () => {
     mockCreate.mockResolvedValue({
-      content: [{ type: 'tool_use', text: undefined }],
+      stop_reason: 'end_turn', content: [{ type: 'tool_use', text: undefined }],
     });
     const res = await POST(makeRequest(validRequest) as any);
     expect(res.status).toBe(500);

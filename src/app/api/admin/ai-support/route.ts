@@ -8,6 +8,7 @@ import { NextRequest, NextResponse } from 'next/server';
 import { createServerSupabaseAuthClient } from '@/lib/supabase-server-auth';
 import Anthropic from '@anthropic-ai/sdk';
 import { checkRateLimit } from '@/lib/rate-limit';
+import { claudeReplyText, createClaudeMessage } from '@/lib/claude-model';
 import { getClientIp } from '@/lib/client-ip';
 import { z } from 'zod';
 import { checkCsrf } from '@/lib/csrf';
@@ -103,15 +104,15 @@ export async function POST(request: NextRequest) {
   if (daily === 'limited') return NextResponse.json({ code: 'CHAT_GLOBAL_QUOTA_LIMIT', error: 'AIの24時間の利用上限に達しました。時間をおいて再試行してください。' }, { status: 429 });
 
   try {
-    const response = await client.messages.create({
-      model: 'claude-haiku-4-5-20251001',
-      max_tokens: 500,
+    const { message } = await createClaudeMessage(client, {
+      // 思考の分を含む上限。返答の長さは指示文（最大300字程度）で決まる。
+      max_tokens: 2048,
+      output_config: { effort: 'low' },
       system: SYSTEM_PROMPT,
       messages,
     });
 
-    const text = response.content[0].type === 'text' ? response.content[0].text : '';
-    return NextResponse.json({ reply: text });
+    return NextResponse.json({ reply: claudeReplyText(message) });
   } catch (e) {
     return serverError('admin-ai-support-post', e, '/api/admin/ai-support', 'AI処理に失敗しました');
   }
