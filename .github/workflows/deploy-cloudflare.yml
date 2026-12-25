@@ -58,10 +58,14 @@ jobs:
       - name: Keep the deploy helpers from main
         run: cp -R tools/cloudflare "$RUNNER_TEMP/deploy-tools"
       - name: Send a Slack test message
+        id: slack_test_message
+        continue-on-error: true
         if: inputs.slack_test
         run: |
           node "$RUNNER_TEMP/deploy-tools/notify-slack.mjs" ":white_check_mark: 本番配信ワークフローからの通知テストです（対応は不要です）。"
       - name: Report a red CI on main
+        id: slack_red_ci
+        continue-on-error: true
         if: github.event.workflow_run.conclusion == 'failure'
         run: >-
           node "$RUNNER_TEMP/deploy-tools/notify-slack.mjs"
@@ -104,6 +108,7 @@ jobs:
           NEXT_PUBLIC_VAPID_PUBLIC_KEY: ${{ vars.NEXT_PUBLIC_VAPID_PUBLIC_KEY }}
           NEXT_PUBLIC_PAYJP_PUBLIC_KEY: ${{ vars.NEXT_PUBLIC_PAYJP_PUBLIC_KEY }}
       - name: Verify the live version and pages
+        id: verify_live
         if: steps.target.outputs.skip == 'false'
         run: node "$RUNNER_TEMP/deploy-tools/verify-live.mjs"
         env:
@@ -136,3 +141,20 @@ jobs:
           node "$RUNNER_TEMP/deploy-tools/notify-slack.mjs" ":warning: 本番への配信に失敗しました（本番は変わっていません）。${RUN_URL}"
         env:
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+      - name: Summarize delivery and deployment separately
+        if: always()
+        continue-on-error: true
+        run: |
+          {
+            echo '### Cloudflare と Slack の実行結果'
+            echo '- 本番配信（skipped は未配信） ${{ steps.deploy.outcome }}'
+            echo '- 本番確認 ${{ steps.verify_live.outcome }}'
+            echo '- CI 失敗の Slack 通知 ${{ steps.slack_red_ci.outcome }}'
+            echo '- Slack 疎通試験 ${{ steps.slack_test_message.outcome }}'
+          } >> "$GITHUB_STEP_SUMMARY"
+      # 通知の失敗では配信を中断しない。切り戻し・配信エラー処理を終えてから判定する。
+      - name: Check Slack delivery independently
+        if: always() && (steps.slack_test_message.outcome == 'failure' || steps.slack_red_ci.outcome == 'failure')
+        run: |
+          echo "::error::Slack 通知が未確認です。配信の成否は Build and deploy と Verify の結果を確認してください。"
+          exit 1
