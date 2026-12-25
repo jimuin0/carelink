@@ -1,4 +1,4 @@
-/** @jest-environment node */
+/** @jest-environment @stryker-mutator/jest-runner/jest-env/node */
 import { readdirSync, readFileSync, statSync } from 'fs';
 import { join } from 'path';
 import { ADMIN_SHOP_FAQ, PUBLIC_SHOP_FAQ, SHOP_FAQ_IDS, shopFaqUrl } from '../shop-faq';
