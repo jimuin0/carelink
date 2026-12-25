@@ -3,7 +3,8 @@ jest.mock('@anthropic-ai/sdk',()=>({__esModule:true,default:jest.fn()}));
 jest.mock('../chat-rate-limit',()=>({checkChatLimit:jest.fn(),chatDailyLimit:jest.fn(),CHAT_DAILY_WINDOW_MS:86400000}));
 import Anthropic from '@anthropic-ai/sdk';
 import { checkChatLimit,chatDailyLimit } from '../chat-rate-limit';
-import { generateLineSupportDraft,isDocumentQuestion,LINE_SUPPORT_DOCUMENT_REPLY,minimiseSupportContext,speakAsSender,splitConsultation } from '../line-support-draft';
+import { generateLineSupportDraft,withFaqLink,isDocumentQuestion,LINE_SUPPORT_DOCUMENT_REPLY,minimiseSupportContext,speakAsSender,splitConsultation } from '../line-support-draft';
+import { SHOP_FAQ_IDS } from '../shop-faq';
 import { lineSupportKnowledge } from '../line-support-knowledge';
 const create=jest.fn(); const env={...process.env};
 const history=[{revision:1,message_type:'text',body:'ログインできません。'}];
@@ -338,7 +339,7 @@ test('the fixed document reply keeps one marker per level and a closing sentence
  expect(LINE_SUPPORT_DOCUMENT_REPLY).not.toContain('・');expect(LINE_SUPPORT_DOCUMENT_REPLY).not.toContain('公官庁');
  expect(lines.filter(l=>l.startsWith('【'))).toEqual(['【今後の流れ】','【提出できる書類の例】']);
  expect(lines.filter(l=>l.startsWith('● '))).toHaveLength(6);
- expect(lines.at(-1)).toContain('ご提出いただけます');expect(LINE_SUPPORT_DOCUMENT_REPLY).not.toMatch(/\n{3,}/);
+ expect(LINE_SUPPORT_DOCUMENT_REPLY).toContain('ご提出いただけます');expect(lines.at(-1)).toBe('https://carelink-jp.com/register/faq#documents');expect(LINE_SUPPORT_DOCUMENT_REPLY).not.toMatch(/\n{3,}/);
 });
 test('the newest message is the question even when history arrives out of order',()=>{
  expect(splitConsultation([{revision:2,message_type:'text',body:'b'},{revision:1,message_type:'text',body:'a'}])).toEqual({question:{revision:2,message_type:'text',body:'b'},earlierMessages:[{revision:1,message_type:'text',body:'a'}]});
@@ -403,11 +404,33 @@ test('requests provider-enforced JSON while retaining the local strict source an
  expect((await generateLineSupportDraft(history,facts,conversation)).state).toBe('ready');
  const format=create.mock.calls[0][0].output_config.format;
  expect(format.type).toBe('json_schema');expect(format.schema.additionalProperties).toBe(false);
- expect(format.schema.required).toEqual(['text','missingInformation','sourceUrls','documentList']);
+ expect(format.schema.required).toEqual(['text','missingInformation','sourceUrls','documentList','faqId']);
  // This installed SDK moves unsupported constraints into descriptions; the local parser remains authoritative.
  for(const url of facts.facts.sources)expect(JSON.stringify(format.schema)).toContain(url);
- expect(format.parse(JSON.stringify({text:'案',missingInformation:[],sourceUrls:[],documentList:false}))).toEqual({text:'案',missingInformation:[],sourceUrls:[],documentList:false});
- expect(()=>format.parse(JSON.stringify({text:'案',missingInformation:[],sourceUrls:['https://evil.invalid'],documentList:false}))).toThrow();
+ expect(format.parse(JSON.stringify({text:'案',missingInformation:[],sourceUrls:[],documentList:false,faqId:null}))).toEqual({text:'案',missingInformation:[],sourceUrls:[],documentList:false,faqId:null});
+ for(const id of SHOP_FAQ_IDS)expect(JSON.stringify(format.schema)).toContain(id);
+ expect(()=>format.parse(JSON.stringify({text:'案',missingInformation:[],sourceUrls:['https://evil.invalid'],documentList:false,faqId:null}))).toThrow();
+});
+describe('the link to the published Q&A',()=>{
+ const draftWith=async(out:object)=>{
+  create.mockResolvedValue({stop_reason:'end_turn',content:[{type:'text',text:JSON.stringify({text:'はい、差し替えできます。',missingInformation:[],sourceUrls:[],documentList:false,...out})}]});
+  return generateLineSupportDraft([{revision:1,message_type:'text',body:'掲載後に写真を差し替えられますか'}],facts,conversation);
+ };
+ test('is added at the end by the system from the chosen id',async()=>{
+  const result=await draftWith({faqId:'photo-change'});if(result.state!=='ready')throw new Error('not ready');
+  expect(result.draft.text).toBe('はい、差し替えできます。\n\n詳しい説明は、こちらをご覧ください。\nhttps://carelink-jp.com/register/faq#photo-change');
+ });
+ test.each([{faqId:null},{}])('is left out when no Q&A applies: %j',async out=>{
+  const result=await draftWith(out);if(result.state!=='ready')throw new Error('not ready');
+  expect(result.draft.text).toBe('はい、差し替えできます。');
+ });
+ test.each(['unknown','paid-options','https://evil.invalid',7])('an id that is not published loses the link but keeps the draft: %s',async faqId=>{
+  const result=await draftWith({faqId});if(result.state!=='ready')throw new Error('not ready');
+  expect(result.draft.text).toBe('はい、差し替えできます。');expect(result.draft.faqId).toBeNull();
+ });
+ test('never pushes a long reply over the length limit',()=>{
+  expect(withFaqLink('あ'.repeat(2400),'fee')).toBe('あ'.repeat(2400));
+ });
 });
 test.each([
  ['incomplete_response',{stop_reason:'max_tokens',content:[]}],

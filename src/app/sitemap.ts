@@ -59,6 +59,7 @@ export default async function sitemap(): Promise<MetadataRoute.Sitemap> {
     { url: `${SITE_URL}/legal`, lastModified: new Date('2026-03-19'), changeFrequency: 'monthly', priority: 0.3 },
     // 店舗向けの入口は /register の 1 本（旧 /salon は /register へ 308 転送。next.config.mjs）。
     { url: `${SITE_URL}/register`, lastModified: updated, changeFrequency: 'weekly', priority: 0.9 },
+    { url: `${SITE_URL}/register/faq`, lastModified: updated, changeFrequency: 'monthly', priority: 0.5 },
     { url: `${SITE_URL}/contact`, lastModified: updated, changeFrequency: 'monthly', priority: 0.5 },
   ];
 

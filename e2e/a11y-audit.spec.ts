@@ -21,6 +21,7 @@ const PAGES = [
   '/',
   '/search',
   '/register',
+  '/register/faq',
   '/jobs',
   '/auth/login',
   '/contact',
