@@ -3,8 +3,10 @@
  */
 jest.mock('../slack', () => ({ ...jest.requireActual('../slack'), postToSlack: jest.fn() }));
 jest.mock('../audit-logger', () => ({ writeAuditLog: jest.fn() }));
+jest.mock('../alert', () => ({ ...jest.requireActual('../alert'), alertCaughtError: jest.fn() }));
 import { postToSlack } from '../slack';
 import { writeAuditLog } from '../audit-logger';
+import { alertCaughtError } from '../alert';
 import { buildInquiryResolveBlocks, findResolvedLabel, inquiryAdminLink, postInquiryResolveButtons, postInquiryResolveTestButton, resolveInquiryFromSlack, TEST_INQUIRY_ID, INQUIRY_RESOLVE_ACTION_ID, MAX_BUTTON_ITEMS, RETRY_WAIT_MS, BUTTON_POST_BUDGET_MS } from '../inquiry-slack-actions';
 
 const ID = '00000000-0000-4000-8000-000000000001';
@@ -669,6 +671,27 @@ describe('受信した値や更新の例外でも、押した本人に失敗を�
     await expect(resolveInquiryFromSlack(db, payload, ID)).resolves.toBe('failed');
     const ephemeral = fetchMock.mock.calls.find(([url]) => String(url).includes('chat.postEphemeral'));
     expect(JSON.parse(ephemeral[1].body)).toMatchObject({ channel: 'C1', user: 'U1', text: expect.stringContaining('状態を確かめてください') });
+  });
+
+  test.each(['更新 RPC', '運営管理者の照会'])('%s の例外は、本人への返事とは別に、記録と運営への警報を1回だけ出す（PR1047-01）', async (where) => {
+    slackUser({ profile: { email: 'a@example.invalid' } });
+    const { db, raw } = fakeDb({ data: [{ id: ACTOR }], error: null });
+    const error = new Error('down');
+    if (where === '更新 RPC') raw.rpc.mockImplementation(() => Promise.reject(error));
+    else raw.from.mockImplementation(() => { throw error; });
+    const log = jest.spyOn(console, 'error').mockImplementation(() => undefined);
+    await expect(resolveInquiryFromSlack(db, payload, ID)).resolves.toBe('failed');
+    expect(alertCaughtError).toHaveBeenCalledTimes(1);
+    expect(alertCaughtError).toHaveBeenCalledWith('slack-action:inquiry_resolve', error, '/api/slack/interactions');
+    expect(log).toHaveBeenCalledWith('[safeCaptureException:slack-action:inquiry_resolve]', 'down', expect.any(String));
+    log.mockRestore();
+  });
+
+  test('例外ではない結果（成功・権限なし）では警報を出さない（PR1047-01）', async () => {
+    slackUser({ profile: { email: 'a@example.invalid' } });
+    await expect(resolveInquiryFromSlack(fakeDb({ data: [{ id: ACTOR }], error: null }).db, payload, ID)).resolves.toBe('resolved');
+    await expect(resolveInquiryFromSlack(fakeDb({ data: [], error: null }).db, payload, ID)).resolves.toBe('not_admin');
+    expect(alertCaughtError).not.toHaveBeenCalled();
   });
 
   test('response_url が数値でも例外にせず、本人には chat.postEphemeral で知らせる', async () => {

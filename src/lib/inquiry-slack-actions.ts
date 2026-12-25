@@ -14,6 +14,8 @@
 import type { createServiceRoleClient } from './supabase-server';
 import { actionsBlock, buttonElement, contextBlock, getSlackUserEmail, headerBlock, isSlackResponseUrl, linkButtonElement, plainTextBlock, postToSlack, replyInThreadViaResponseUrl, respondToSlackAction } from './slack';
 import { writeAuditLog } from './audit-logger';
+import { alertCaughtError } from './alert';
+import { safeCaptureException } from './safe';
 import { canonicalizeEmail } from './email-canonical';
 import { resolvedInquiryLabel } from './inquiry-label';
 
@@ -240,7 +242,12 @@ export async function notifyResolveFailure(rawPayload: unknown): Promise<void> {
 
 async function resolveNormalized(db: DB, payload: ResolvePayload, contactId: string | undefined): Promise<ResolveOutcome> {
   // 確認や更新の途中で例外になっても、押した本人には失敗を返す（Codex 指摘 SLACK-11）
-  const outcome = await decide(db, payload, contactId).catch((): ResolveOutcome => 'failed');
+  const outcome = await decide(db, payload, contactId).catch((e: unknown): ResolveOutcome => {
+    // ここで受けると入口（interactions/route.ts）の catch に届かないので、記録と運営への警報をここで出す（PR1047-01）
+    safeCaptureException(e, `slack-action:${INQUIRY_RESOLVE_ACTION_ID}`);
+    alertCaughtError(`slack-action:${INQUIRY_RESOLVE_ACTION_ID}`, e, '/api/slack/interactions');
+    return 'failed';
+  });
   const slackUserId = payload.user?.id;
   if (outcome === 'resolved' || outcome === 'test_ok') {
     // 通知の要約（text）は Slack の書式として解釈されるので名前を入れず、名前は plain_text のブロックにだけ入れる（Codex 指摘 SLACK-01）
