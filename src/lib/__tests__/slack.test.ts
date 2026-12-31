@@ -648,6 +648,26 @@ describe('postToSlack projectThread（親投稿のスレッド）', () => {
     }
   });
 
+  test('障害通知は固定親へ1件だけ返信する', async () => {
+    await postToSlackWithThreadGrouping({ thread_key: 'fixed-alert', text: 'x' });
+    expect(mockFetch).toHaveBeenCalledTimes(1);
+    expect(bodyOf(0).thread_ts).toBe('1797150589.437229');
+    expect(bodyOf(0).reply_broadcast).not.toBe(true);
+  });
+  test.each(['', '1700000000.123456'])('障害の親設定不一致では送信しない %s', async value => {
+    process.env.SLACK_THREAD_TS = value;
+    const result = await postToSlackWithThreadGrouping({ thread_key: 'fixed-invalid', text: 'x' });
+    expect(result.ok).toBe(false);
+    expect(mockFetch).not.toHaveBeenCalled();
+  });
+  test('障害通知の固定親が消えても直下へ再送しない', async () => {
+    mockFetch.mockImplementation(async () => fail('thread_not_found'));
+    const result = await postToSlackWithThreadGrouping({ thread_key: 'fixed-missing', text: 'x' });
+    expect(result.ok).toBe(false);
+    expect(mockFetch).toHaveBeenCalledTimes(1);
+    expect(bodyOf(0).thread_ts).toBe('1797150589.437229');
+  });
+
   test('既定の親投稿 ts は notify-hub の parents.tsv の carelink の値', () => {
     expect(SLACK_PROJECT_THREAD_TS_DEFAULT).toBe('1797150589.437229');
   });
