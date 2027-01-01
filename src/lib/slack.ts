@@ -203,7 +203,13 @@ export async function postToSlackWithThreadGrouping(opts: {
     console.error('[slack-thread] get_incident_thread failed:', transientGroupingFailure ? 'Supabase 接続障害（Cloudflare 522）' : 'dependency_failure');
   }
 
-  // 2. 既存スレッドがあれば reply、なければ親として post
+  // 通知専用チャンネルでは障害別の旧親より固定親を優先する。
+  // 明示した親への投稿に失敗しても直下へ再送しない。
+  if (channel === SLACK_PROJECT_CHANNEL) {
+    existingTs = projectThreadTs(channel) ?? null;
+    if (existingTs !== SLACK_PROJECT_THREAD_TS_DEFAULT) return { ok: false, error: 'invalid_thread_ts' };
+  }
+  // その他のチャンネルでは既存の障害別集約を維持する。
   const postResult = await postToSlack({
     channel,
     text: opts.text,
