@@ -1,19 +1,34 @@
-// Post one line about the production deploy to Slack. A failed notification is only
-// logged: it must not hide the deploy result it is reporting.
-// 配信の結果は対応不要の記録なので、通知専用チャンネルではプロジェクトの親投稿のスレッドへ入れる（slack-thread.mjs）。
-import { postToProjectThread } from './slack-thread.mjs';
+// 通知失敗をGitHub上で検知する。配信の成否・切り戻しとは独立して判定する。
+import { pathToFileURL } from 'node:url';
+import { postToProjectThread, projectThreadTs } from './slack-thread.mjs';
 
-const token = process.env.SLACK_BOT_TOKEN;
-const channel = process.env.SLACK_DEFAULT_CHANNEL;
-const text = process.argv.slice(2).join(' ');
-
-if (!token || !channel || !text) {
-  console.warn('Slack 通知を送れない（トークン・チャンネル・本文のいずれかが無い）');
-} else {
+export async function notify({ env = process.env, text, fetchImpl = fetch, signal, log = console }) {
+  const token = env.SLACK_BOT_TOKEN;
+  const channel = env.SLACK_DEFAULT_CHANNEL;
+  const fail = code => {
+    log.error('::error title=Slack delivery::Slack 通知に失敗: ' + code);
+    return 1;
+  };
+  if (!token?.trim() || !channel?.trim() || !text?.trim()) return fail('missing_configuration');
   try {
-    const body = await postToProjectThread({ token, channel, text });
-    if (!body.ok) console.warn(`Slack 通知に失敗: ${body.error}`);
-  } catch (error) {
-    console.warn(`Slack 通知に失敗: ${error.message}`);
+    const expected = projectThreadTs(channel, env);
+    const response = await postToProjectThread({
+      token, channel, text, env, fetchImpl, signal: signal ?? AbortSignal.timeout(10000),
+    });
+    if (response?.ok !== true) {
+      const code = response?.error;
+      return fail(typeof code === 'string' && /^[a-z_]{1,60}$/.test(code) ? code : 'invalid_response');
+    }
+    if (typeof response.ts !== 'string' || !/^\d{1,16}\.\d{6}$/.test(response.ts)) return fail('missing_receipt');
+    if (/^[CGD][A-Z0-9]+$/.test(channel) && response.channel !== channel) return fail('channel_unconfirmed');
+    if (expected && response.message?.thread_ts !== expected) return fail('thread_unconfirmed');
+    log.info(expected ? 'Slack スレッドへの投稿を確認しました。' : 'Slack 投稿を確認しました。');
+    return 0;
+  } catch {
+    return fail('transport_error');
   }
+}
+
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  process.exitCode = await notify({ text: process.argv.slice(2).join(' ') });
 }
