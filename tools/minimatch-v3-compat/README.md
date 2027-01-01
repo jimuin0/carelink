@@ -2,7 +2,7 @@
 
 この非公開パッケージは CareLink 側のコードで、minimatch の改名版ではない。
 ルートの `minimatch` として入り、npm の override が `minimatch@<4` の要求をすべてここへ向ける。
-中身は、修正済みの `minimatch@11.0.10` の照合関数を CommonJS のモジュールそのものとして公開するだけ。
+中身は、修正済みの `minimatch@11.0.28` の照合関数を CommonJS のモジュールそのものとして公開するだけ。
 この関数は `Minimatch`・`filter`・`match`・`braceExpand`・`defaults`・`escape`・`unescape`・`sep`・`GLOBSTAR` を持っており、
 ESLint 9 とそのプラグインが minimatch 3 に対して使う呼び方と同じ形になる。
 
